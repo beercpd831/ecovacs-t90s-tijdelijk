@@ -77,6 +77,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 probatio.Optional("zone_type", default="vw"): cv.string,
                 probatio.Optional("zone_id"): cv.string,
                 probatio.Optional("map_id"): cv.string,
+                probatio.Optional("subtype"): cv.string,
             },
         ),
         func="async_set_map_zone",

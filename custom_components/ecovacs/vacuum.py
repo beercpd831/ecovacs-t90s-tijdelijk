@@ -485,11 +485,14 @@ class EcovacsVacuum(
         zone_type: str = "vw",
         zone_id: str | None = None,
         map_id: str | None = None,
+        subtype: str | None = None,
     ) -> dict[str, Any]:
         """Add a zone (no zone_id) or change an existing one."""
         if map_id is None:
             map_id = (await self._async_map_positions()).get("mid")
-        params = _map_editor.build_set_params(map_id, zone_type, points, zone_id)
+        params = _map_editor.build_set_params(
+            map_id, zone_type, points, zone_id, subtype
+        )
         return _map_editor.response_body(
             await self.async_raw_command(_map_editor.CMD_SET, params),
             _map_editor.CMD_SET,

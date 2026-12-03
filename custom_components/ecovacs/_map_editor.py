@@ -7,6 +7,12 @@ Protocol learned from the Ecovacs app (Android) on a DEEBOT T90S PRO OMNI
          per zone: [id, <meta...>, x1, y1, x2, y2, ...] in millimetres
 - write: setMapSet_V2 {mid, subsets: [{type, act, value, mssid, isCustom}]}
          act add (no mssid) / mod / del; value "[x1,y1,x2,y2,...]"
+
+Shapes, as the app sends them:
+- vw/mw rectangle: four corners; vw line: two points (four numbers)
+- ct (carpet) rectangle: four corners; round carpet: "[cx,cy,width,height]"
+- ct carries "subtype": 0 = as on the floor, 1 = vacuum only, 2 = pass only,
+  3 = no access. When read back it is the first field after the id.
 """
 
 from __future__ import annotations
@@ -23,7 +29,8 @@ CMD_SET = "setMapSet_V2"
 
 # Number of leading fields (including the id) before the coordinates start
 _LEADING_FIELDS = {"vw": 2, "mw": 2, "na": 2, "ct": 3, "gd": 4}
-EDITABLE_TYPES = ("vw", "mw")
+EDITABLE_TYPES = ("vw", "mw", "ct")
+CARPET_SUBTYPES = ("0", "1", "2", "3")
 DEFAULT_TYPES = ("vw", "mw", "ct")
 
 
@@ -75,16 +82,27 @@ def build_set_params(
     zone_type: str,
     points: list[list[float]],
     zone_id: str | None,
+    subtype: str | None = None,
 ) -> dict[str, Any]:
     """Build the setMapSet_V2 parameters to add (no id) or modify a zone."""
     _check_editable(zone_type)
     subset: dict[str, Any] = {
         "type": zone_type,
         "act": "add" if zone_id is None else "mod",
-        "value": points_to_value(points),
     }
     if zone_id is not None:
         subset["mssid"] = str(zone_id)
+    if zone_type == "ct":
+        # a carpet always carries its mode; the app adds new ones as "vacuum only"
+        subtype = "1" if subtype is None else str(subtype)
+        if subtype not in CARPET_SUBTYPES:
+            raise HomeAssistantError(
+                f"Carpet subtype must be one of {CARPET_SUBTYPES}, got {subtype}"
+            )
+        subset["subtype"] = subtype
+    elif subtype is not None:
+        raise HomeAssistantError("Only carpets (ct) have a subtype")
+    subset["value"] = points_to_value(points)
     subset["isCustom"] = "1"
     return {"mid": str(map_id), "subsets": [subset]}
 

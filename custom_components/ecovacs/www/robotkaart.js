@@ -14,10 +14,13 @@ const MIN = 100;          // kleinste zijde of diameter in mm
 
 // Lagen. Alleen 'edit: true' is te bewerken; nieuwe lagen komen hier bij.
 const LAYERS = {
-  vw: { name: 'No-go-zone', plural: 'No-go-zones', edit: true },
+  vw: { name: 'No-go-zone', plural: 'No-go-zones', nw: 'Nieuwe zone', edit: true, shapes: [['rect', '+ Rechthoek'], ['line', '+ Lijn'], ['circle', '+ Rond']] },
   mw: { name: 'Niet-dweilen-zone', plural: 'Niet-dweilen-zones', edit: false },
-  ct: { name: 'Tapijt', plural: 'Tapijten', edit: false },
+  ct: { name: 'Tapijt', plural: 'Tapijten', nw: 'Nieuw tapijt', edit: true, shapes: [['rect', '+ Rechthoek'], ['circle', '+ Rond']] },
 };
+// Wat de robot op een tapijt doet (het getal is wat de robot ervoor gebruikt)
+const CARPET = [['3', 'Geen toegang'], ['1', 'Alleen vacuüm'], ['2', 'Alleen passeren'], ['0', 'Zoals op de vloer']];
+const carpetName = v => (CARPET.find(c => c[0] === String(v)) || [0, 'onbekend'])[1];
 
 // Kamersoort uit de robot (als de kamer geen eigen naam heeft)
 const ROOMS = ['Kamer', 'Woonkamer', 'Eetkamer', 'Slaapkamer', 'Studeerkamer', 'Keuken', 'Badkamer', 'Wasruimte', 'Lounge', 'Berging', 'Kinderkamer', 'Serre', 'Gang', 'Balkon', 'Fitnessruimte'];
@@ -30,7 +33,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // ---- vormen -------------------------------------------------------------
 // Een zone is intern { shape:'rect', x1,y1,x2,y2 } | { shape:'circle', cx,cy,r } | { shape:'poly', pts }
 // in millimeters van de robotkaart (x naar rechts, y omhoog).
-export function shapeFromPoints(pts) {
+export function shapeFromPoints(pts, type) {
+  // een rond tapijt kent de robot zelf: [midden x, midden y], [breedte, hoogte]
+  if (type === 'ct' && pts.length === 2) return { shape: 'circle', cx: pts[0][0], cy: pts[0][1], r: Math.round(pts[1][0] / 2) };
   if (pts.length === 2) return { shape: 'line', x1: pts[0][0], y1: pts[0][1], x2: pts[1][0], y2: pts[1][1] };
   if (pts.length === 4) {
     const xs = [...new Set(pts.map(p => p[0]))], ys = [...new Set(pts.map(p => p[1]))];
@@ -45,7 +50,12 @@ export function shapeFromPoints(pts) {
   }
   return { shape: 'poly', pts: pts.map(p => [p[0], p[1]]) };
 }
-export function pointsFromShape(s) {
+export function pointsFromShape(s, type) {
+  if (type === 'ct') {
+    // tapijt: hoekvolgorde en ronde vorm zoals de app ze stuurt
+    if (s.shape === 'circle') return [[Math.round(s.cx), Math.round(s.cy)], [Math.round(s.r * 2), Math.round(s.r * 2)]];
+    if (s.shape === 'rect') return [[s.x1, s.y2], [s.x1, s.y1], [s.x2, s.y1], [s.x2, s.y2]].map(p => p.map(Math.round));
+  }
   if (s.shape === 'line') return [[s.x1, s.y1], [s.x2, s.y2]].map(p => p.map(Math.round));
   if (s.shape === 'rect') return [[s.x1, s.y2], [s.x2, s.y2], [s.x2, s.y1], [s.x1, s.y1]].map(p => p.map(Math.round));
   if (s.shape === 'circle') {
@@ -100,7 +110,9 @@ const CSS = `
 .map text{font-size:var(--fs);fill:var(--mut);font-variant-numeric:tabular-nums}
 .map text.room{fill:#16202a;fill-opacity:.62;font-size:calc(var(--fs) * 1.2);font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
 .map .gridl{stroke:#000;stroke-opacity:.13;stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
-.map .carpet{fill:rgba(140,154,163,.16);stroke:var(--mut);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.map .zone.t-ct .shp{fill:rgba(60,72,82,.14);stroke:#3C4852;stroke-width:1.5;stroke-dasharray:3 3}
+.map .zone.t-ct.noacc .shp{stroke:var(--bad)}
+.map .zone.t-ct.sel .shp{fill:rgba(60,72,82,.26);stroke-width:3;stroke-dasharray:none}
 .map .zone .shp{fill:rgba(229,103,95,.22);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
 .map .zone.sel .shp{fill:rgba(229,103,95,.34);stroke-width:3}
 .map .zone line.shp{stroke-width:3;stroke-linecap:round}
@@ -131,6 +143,9 @@ button.wide{width:100%}
 .zl button.cur{border-color:var(--fg)}
 .zl button .st{font-size:12px;color:var(--mut);white-space:nowrap}
 .zl button.gone .nm{text-decoration:line-through;color:var(--mut)}
+.opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.opts button{border:2px solid transparent;background:var(--chip)}
+.opts button.cur{border-color:var(--fg)}
 .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .fld{display:flex;flex-direction:column;gap:4px;min-width:0}
 .fld span{font-size:13px;color:var(--mut)}
@@ -172,7 +187,7 @@ class RobotKaartCard extends TB.Base {
       await Promise.all([S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
       S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
       S.robot = data.robot;
-      S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => ({ key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points), orig: z.points.map(p => [p[0], p[1]]), del: false }));
+      S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => { const sub = z.type === 'ct' ? String((z.meta || [])[0] ?? '1') : null; return { key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points, z.type), orig: z.points.map(p => [p[0], p[1]]), sub, sub0: sub, del: false }; });
       // kamers: [id, naam, soort, .., .., x, y, ...]; de naam is leeg zolang je hem in de app niet hebt gewijzigd
       S.rooms = data.zones.filter(z => z.type === 'ar' && Array.isArray(z.raw) && z.raw.length > 6).map(z => ({ name: String(z.raw[1] || '').trim() || ROOMS[+z.raw[2]] || 'Kamer', x: +z.raw[5], y: +z.raw[6] })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y));
       if (!S.zones.some(z => z.key === S.sel)) S.sel = null;
@@ -251,9 +266,10 @@ class RobotKaartCard extends TB.Base {
     else { const b = bbox(s); z.s = moveShape(s, Math.round(x1 - b.x1), Math.round(y1 - b.y1)); }
     return null;
   }
-  changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || !samePts(pointsFromShape(z.s), z.orig); }
+  changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || z.sub !== z.sub0 || !samePts(pointsFromShape(z.s, z.type), z.orig); }
   pending() { return this.S.zones.filter(z => this.changed(z)); }
-  label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : 'Nieuwe zone ' + z.n; }
+  label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : LAYERS[z.type].nw + ' ' + z.n; }
+  status(z) { if (z.del) return 'wordt verwijderd'; const c = this.changed(z); return (c ? (z.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + (z.type === 'ct' ? carpetName(z.sub).toLowerCase() + ' · ' : '') + this.size(z); }
   size(z) { const s = z.s, b = bbox(s); if (s.shape === 'line') return 'lijn ' + nl(Math.hypot(s.x2 - s.x1, s.y2 - s.y1) / 10, 0) + ' cm'; return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
 
   // ---- tekenen ----------------------------------------------------------
@@ -272,13 +288,16 @@ class RobotKaartCard extends TB.Base {
   }
   dyn() {
     // alles wat tijdens slepen verandert
-    const S = this.S, upp = this._upp || 0.3, o = S.origin, out = [];
+    const S = this.S, upp = this._upp || 0.3, o = S.origin, out = [], carpets = [], carpetsTop = [];
     for (const z of S.zones) {
       const L = LAYERS[z.type], b = bbox(z.s), sel = z.key === S.sel;
-      if (!L.edit) { if (z.type === 'ct') out.unshift(this.svgShape(z.s, 'carpet')); else out.push(`<g class="zone ro">${this.svgShape(z.s, 'shp')}</g>`); continue; }
-      out.push(`<g class="zone${sel ? ' sel' : ''}${z.del ? ' del' : ''}" data-zone="${z.key}">${this.svgShape(z.s, 'shp')}` +
-        ((b.x2 - b.x1) / MM > 18 * upp && (b.y2 - b.y1) / MM > 18 * upp ? `<text x="${(b.x1 + b.x2) / 2 / MM}" y="${-(b.y1 + b.y2) / 2 / MM}">${z.id != null ? z.id : 'nieuw'}</text>` : '') + `</g>`);
+      if (!L.edit) { out.push(`<g class="zone ro">${this.svgShape(z.s, 'shp')}</g>`); continue; }
+      const g = `<g class="zone t-${z.type}${sel ? ' sel' : ''}${z.del ? ' del' : ''}${z.sub === '3' ? ' noacc' : ''}" data-zone="${z.key}">${this.svgShape(z.s, 'shp')}` +
+        (z.type !== 'ct' && (b.x2 - b.x1) / MM > 18 * upp && (b.y2 - b.y1) / MM > 18 * upp ? `<text x="${(b.x1 + b.x2) / 2 / MM}" y="${-(b.y1 + b.y2) / 2 / MM}">${z.id != null ? z.id : 'nieuw'}</text>` : '') + `</g>`;
+      // tapijten liggen onder de no-go-zones, het geselecteerde tapijt bovenop de andere tapijten
+      if (z.type === 'ct') (sel ? carpetsTop : carpets).push(g); else out.push(g);
     }
+    out.unshift(...carpets, ...carpetsTop);
     const z = S.zones.find(q => q.key === S.sel);
     if (z && !z.del && !S.pick) for (const [h, x, y] of this.handles(z))
       out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
@@ -307,6 +326,7 @@ class RobotKaartCard extends TB.Base {
     const map = `<div class="card"><div class="head"><span class="lbl">Plattegrond (cm vanaf nulpunt)</span><div class="legend">
 <span><i class="o" style="background:rgba(229,103,95,.3);border:2px solid var(--bad)"></i>no-go</span>
 <span><i class="o" style="background:rgba(140,154,163,.2);border:1px dashed var(--mut)"></i>tapijt</span>
+<span><i class="o" style="background:rgba(140,154,163,.2);border:1px dashed var(--bad)"></i>tapijt zonder toegang</span>
 <span><i class="o" style="background:var(--fg)"></i>laadstation</span>
 <span><i class="o" style="border:1.5px dashed var(--fg);border-radius:50%"></i>robot</span>
 <span>✛ nulpunt</span></div></div>
@@ -318,12 +338,12 @@ ${S.dock ? `<rect class="dock" x="${S.dock.x / MM - 4 * upp}" y="${-S.dock.y / M
 ${S.robot ? `<circle class="bot" cx="${S.robot.x / MM}" cy="${-S.robot.y / MM}" r="${ROBOT_R / MM}"/>` : ''}
 <g id="dyn">${this.dyn()}</g></svg>
 ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())}, de kaart die de robot nu gebruikt. Een andere kaart bewerk je door er in de Ecovacs-app naar te wisselen en hier opnieuw op te halen.</div>` : ''}
-<div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : 'Sleep een zone of een hoekpunt, of vul de maten in.'}</div></div>`;
+<div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : 'Sleep een zone, tapijt of hoekpunt, of vul de maten in.'}</div></div>`;
     return `<style>${CSS}</style>${head}<div class="cols">${map}<div class="side" id="side">${this.side()}</div></div>`;
   }
   side() {
-    const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), ed = S.zones.filter(q => LAYERS[q.type].edit), pend = this.pending().length, busy = S.loading || S.saving;
-    const rows = ed.map(q => { const c = this.changed(q); return `<button class="${q.key === S.sel ? 'cur' : ''}${q.del ? ' gone' : ''}" data-sel="${q.key}" title="Selecteer deze zone"><span class="nm">${esc(this.label(q))}</span><span class="st num">${q.del ? 'wordt verwijderd' : (c ? (q.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + this.size(q)}</span></button>`; }).join('');
+    const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), pend = this.pending().length, busy = S.loading || S.saving;
+    const rowsFor = t => S.zones.filter(q => q.type === t).map(q => `<button class="${q.key === S.sel ? 'cur' : ''}${q.del ? ' gone' : ''}" data-sel="${q.key}" title="Selecteer ${q.type === 'ct' ? 'dit tapijt' : 'deze zone'}"><span class="nm">${esc(this.label(q))}</span><span class="st num">${esc(this.status(q))}</span></button>`).join('');
     let form = '';
     if (z && !z.del) { const f = this.fields(z), c = z.s.shape === 'circle';
       const fld = (k, lab, val) => `<label class="fld"><span>${lab}</span><input data-f="${k}" inputmode="decimal" autocomplete="off" value="${nl(val)}"></label>`;
@@ -331,14 +351,15 @@ ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())
         ? fld('x', 'Midden X', f.x) + fld('y', 'Midden Y', f.y) + fld('d', 'Diameter', f.d)
         : z.s.shape === 'line' ? fld('x', 'Begin X', f.x) + fld('y', 'Begin Y', f.y) + fld('x2', 'Eind X', f.x2) + fld('y2', 'Eind Y', f.y2)
         : fld('x', 'X tot de zone', f.x) + fld('y', 'Y tot de zone', f.y) + fld('w', 'Breedte (langs X)', f.w) + fld('h', 'Diepte (langs Y)', f.h)}</div>
-<div class="msg err" id="ferr" hidden></div>${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c ? '<div class="sub">De Ecovacs-app toont ronde zones niet. Je ziet en beheert ze alleen hier.</div>' : ''}
-<div class="btns"><button class="on" data-a="del">Zone verwijderen</button></div></div>`;
-    } else if (z) form = `<div class="grp"><span class="lbl">${esc(this.label(z))}</span><div class="sub">Deze zone wordt bij opslaan verwijderd.</div><div class="btns"><button class="on" data-a="undel">Toch houden</button></div></div>`;
+<div class="msg err" id="ferr" hidden></div>${z.type === 'ct' ? `<div class="grp"><span class="lbl">Wat de robot hier doet</span><div class="opts">${CARPET.map(([v, n]) => `<button class="on${z.sub === v ? ' cur' : ''}" data-a="sub:${v}" aria-pressed="${z.sub === v}">${n}</button>`).join('')}</div></div>` : ''}${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c && z.type === 'vw' ? '<div class="sub">De Ecovacs-app toont ronde zones niet. Je ziet en beheert ze alleen hier.</div>' : ''}
+<div class="btns"><button class="on" data-a="del">${z.type === 'ct' ? 'Tapijt' : 'Zone'} verwijderen</button></div></div>`;
+    } else if (z) form = `<div class="grp"><span class="lbl">${esc(this.label(z))}</span><div class="sub">${z.type === 'ct' ? 'Dit tapijt' : 'Deze zone'} wordt bij opslaan verwijderd.</div><div class="btns"><button class="on" data-a="undel">Toch houden</button></div></div>`;
+    const layerCard = t => `<div class="card"><span class="lbl">${LAYERS[t].plural}</span>
+<div class="zl">${rowsFor(t) || `<div class="sub">Nog geen ${LAYERS[t].plural.toLowerCase()}.</div>`}</div>
+<div class="btns">${LAYERS[t].shapes.map(([sh, lab]) => `<button class="on" data-a="add:${t}:${sh}" ${busy ? 'disabled' : ''}>${lab}</button>`).join('')}</div>
+${z && z.type === t ? form : ''}</div>`;
     const prev = this.prev();
-    return `<div class="card"><span class="lbl">${LAYERS.vw.plural}</span>
-<div class="zl">${rows || '<div class="sub">Nog geen zones.</div>'}</div>
-<div class="btns"><button class="on" data-a="addrect" ${busy ? 'disabled' : ''}>+ Rechthoek</button><button class="on" data-a="addline" ${busy ? 'disabled' : ''}>+ Lijn</button><button class="on" data-a="addcircle" ${busy ? 'disabled' : ''}>+ Rond</button></div>
-${form}</div>
+    return `${Object.keys(LAYERS).filter(t => LAYERS[t].edit).map(layerCard).join('')}
 <div class="card"><span class="lbl">Nulpunt</span>
 <div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
 <div class="btns"><button class="on" data-a="pick">${S.pick ? 'Kiezen annuleren' : 'Nulpunt kiezen op kaart'}</button><button class="on" data-a="flipx">X omkeren</button><button class="on" data-a="flipy">Y omkeren</button></div></div>
@@ -396,14 +417,14 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     this.shadowRoot.querySelectorAll('#side input[data-f]').forEach(i => { if (i !== skip || this.shadowRoot.activeElement !== i) { i.value = nl(f[i.dataset.f]); i.classList.remove('bad'); } else i.value = nl(f[i.dataset.f]); });
   }
   syncList() {
-    this.shadowRoot.querySelectorAll('#side [data-sel]').forEach(b => { const q = this.S.zones.find(z => z.key === b.dataset.sel); if (!q) return; const c = this.changed(q);
-      b.querySelector('.st').textContent = q.del ? 'wordt verwijderd' : (c ? (q.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + this.size(q); });
+    this.shadowRoot.querySelectorAll('#side [data-sel]').forEach(b => { const q = this.S.zones.find(z => z.key === b.dataset.sel); if (!q) return;
+      b.querySelector('.st').textContent = this.status(q); });
     const s = this.shadowRoot.querySelector('#side button.main'), p = this.pending().length; if (s) s.disabled = !p || this.S.loading || this.S.saving;
     this.chips();
   }
   read(ev) {
     const el = this.shadowRoot.getElementById('read'); if (!el) return;
-    if (!ev || this.S.pick) { el.textContent = this.S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : 'Sleep een zone of een hoekpunt, of vul de maten in.'; return; }
+    if (!ev || this.S.pick) { el.textContent = this.S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : 'Sleep een zone, tapijt of hoekpunt, of vul de maten in.'; return; }
     const [x, y] = this.pt(ev), [ux, uy] = this.u(x, y); el.textContent = 'Aanwijzer: X ' + nl(ux, 0) + ' · Y ' + nl(uy, 0) + ' cm';
   }
   down(ev) {
@@ -449,12 +470,15 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     if (a === 'reload') { S.sel = null; S.pick = false; this.load(); return; }
     if (a === 'pick') { S.pick = !S.pick; this._draw(); return; }
     if (a === 'flipx' || a === 'flipy') { S.origin = { ...S.origin, [a === 'flipx' ? 'dx' : 'dy']: -S.origin[a === 'flipx' ? 'dx' : 'dy'] }; this.savePrefs(); this._draw(); return; }
-    if (a === 'addrect' || a === 'addcircle' || a === 'addline') {
-      // midden in beeld, een halve meter groot
+    if (a.startsWith('add:')) {
+      // midden in beeld; een zone een halve meter, een tapijt een meter groot
+      const [, type, sh] = a.split(':'), h = type === 'ct' ? 500 : 250;
       const cx = snap((S.vb.x + S.vb.w / 2) * MM), cy = snap(-(S.vb.y + S.vb.h / 2) * MM), n = ++S.n;
-      S.zones.push({ key: 'n' + n, n, id: null, type: 'vw', orig: [], del: false, s: a === 'addrect' ? { shape: 'rect', x1: cx - 250, x2: cx + 250, y1: cy - 250, y2: cy + 250 } : a === 'addline' ? { shape: 'line', x1: cx - 500, y1: cy, x2: cx + 500, y2: cy } : { shape: 'circle', cx, cy, r: 250 } });
+      // een nieuw tapijt begint op 'alleen vacuüm', net als in de app
+      S.zones.push({ key: 'n' + n, n, id: null, type, orig: [], del: false, sub: type === 'ct' ? '1' : null, sub0: null, s: sh === 'rect' ? { shape: 'rect', x1: cx - h, x2: cx + h, y1: cy - h, y2: cy + h } : sh === 'line' ? { shape: 'line', x1: cx - 500, y1: cy, x2: cx + 500, y2: cy } : { shape: 'circle', cx, cy, r: h } });
       S.sel = 'n' + n; S.msg = null; this.paint(); return;
     }
+    if (a.startsWith('sub:') && z && z.type === 'ct') { z.sub = a.slice(4); S.msg = null; this.paint(); return; }
     if (a === 'del' && z) { if (z.id == null) { S.zones = S.zones.filter(q => q !== z); S.sel = null; } else z.del = true; S.msg = null; this.paint(); return; }
     if (a === 'undel' && z) { z.del = false; this.paint(); return; }
     if (a === 'save') return this.save();
@@ -465,7 +489,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   async save() {
     const S = this.S, todo = this.pending(); if (!todo.length || S.saving) return;
     // bewaar wat de robot nu heeft, zodat één stap terug kan
-    try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).map(z => ({ type: z.type, points: z.orig })) })); } catch (e) { /* geen opslag */ }
+    try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), types: Object.keys(LAYERS).filter(t => LAYERS[t].edit), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).map(z => ({ type: z.type, points: z.orig, sub: z.sub0 })) })); } catch (e) { /* geen opslag */ }
     S.saving = true; S.msg = null; this.paint();
     let done = 0;
     try {
@@ -473,8 +497,8 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       if (String(now.map_id) !== String(S.mapId)) throw new Error('de robot gebruikt intussen een andere kaart. Er is niets opgeslagen.');
       // eerst verwijderen, dan wijzigen, dan toevoegen: zo verschuiven er geen nummers onderweg
       for (const z of todo.filter(q => q.del)) { await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId }); done++; }
-      for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s) }); done++; }
-      for (const z of todo.filter(q => !q.del && q.id == null)) { await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s) }); done++; }
+      for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
+      for (const z of todo.filter(q => !q.del && q.id == null)) { await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
       S.msg = { ok: true, t: done === 1 ? '1 wijziging opgeslagen op de robot.' : done + ' wijzigingen opgeslagen op de robot.' };
     } catch (e) { S.msg = { ok: false, t: 'Opslaan is na ' + done + ' van ' + todo.length + ' gestopt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
     S.saving = false; S.sel = null; await this.load(true);
@@ -485,10 +509,16 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     try {
       const now = await this.call('get_map_zones', { types: ['vw'] });
       if (String(now.map_id) !== String(S.mapId)) throw new Error('de robot gebruikt intussen een andere kaart.');
-      for (const z of S.zones.filter(q => q.id != null && LAYERS[q.type].edit)) await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId });
-      for (const z of p.zones) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points });
+      // Alleen de lagen die in de bewaarde stand zitten (een oudere stand kent geen tapijten),
+      // en wat al gelijk is blijft staan: zo houdt het zijn nummer.
+      const types = p.types || ['vw'], want = p.zones.filter(z => types.includes(z.type));
+      const same = (q, z) => q.type === z.type && samePts(q.orig, z.points) && (q.type !== 'ct' || q.sub0 === (z.sub || '1'));
+      const have = S.zones.filter(q => q.id != null && types.includes(q.type)), keep = new Set();
+      const todo = want.filter(z => { const q = have.find(h => !keep.has(h) && same(h, z)); if (q) keep.add(q); return !q; });
+      for (const q of have) if (!keep.has(q)) await this.call('delete_map_zone', { zone_id: q.id, zone_type: q.type, map_id: S.mapId });
+      for (const z of todo) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points, ...(z.type === 'ct' ? { subtype: z.sub || '1' } : {}) });
       localStorage.removeItem(this.prevKey());
-      S.msg = { ok: true, t: 'Vorige stand teruggezet (' + p.zones.length + ' zones).' };
+      S.msg = { ok: true, t: 'Vorige stand teruggezet.' };
     } catch (e) { S.msg = { ok: false, t: 'Terugzetten is mislukt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
     S.saving = false; S.sel = null; await this.load(true);
   }

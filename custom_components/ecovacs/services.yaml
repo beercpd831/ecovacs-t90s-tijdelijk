@@ -49,6 +49,7 @@ set_map_zone:
           options:
             - vw
             - mw
+            - ct
     zone_id:
       required: false
       selector:
@@ -57,6 +58,15 @@ set_map_zone:
       required: false
       selector:
         text:
+    subtype:
+      required: false
+      selector:
+        select:
+          options:
+            - "0"
+            - "1"
+            - "2"
+            - "3"
 delete_map_zone:
   target:
     entity:
@@ -75,6 +85,7 @@ delete_map_zone:
           options:
             - vw
             - mw
+            - ct
     map_id:
       required: false
       selector:

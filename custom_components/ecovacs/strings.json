@@ -455,7 +455,7 @@
     },
     "get_map_zones": {
       "name": "Get map zones",
-      "description": "Returns the zones of the current map (no-go, no-mop, carpets) with their corner points in millimetres, plus the dock and device position.",
+      "description": "Returns the zones of the current map (no-go, no-mop, carpets) with their points in millimetres, plus the dock and device position.",
       "fields": {
         "types": {
           "name": "Types",
@@ -465,15 +465,15 @@
     },
     "set_map_zone": {
       "name": "Set map zone",
-      "description": "Adds a no-go or no-mop zone, or changes an existing one when a zone ID is given.",
+      "description": "Adds a no-go zone, no-mop zone or carpet, or changes an existing one when a zone ID is given.",
       "fields": {
         "points": {
           "name": "Points",
-          "description": "Corner points as [[x, y], ...] in millimetres, map coordinates."
+          "description": "Points as [[x, y], ...] in millimetres, map coordinates. Rectangle: four corners. No-go line: two points. Round carpet: [[centre x, centre y], [width, height]]."
         },
         "zone_type": {
           "name": "Zone type",
-          "description": "vw (no-go) or mw (no-mop)."
+          "description": "vw (no-go), mw (no-mop) or ct (carpet)."
         },
         "zone_id": {
           "name": "Zone ID",
@@ -482,12 +482,16 @@
         "map_id": {
           "name": "Map ID",
           "description": "Map to edit. Default: the current map."
+        },
+        "subtype": {
+          "name": "Carpet mode",
+          "description": "Carpets only: 0 = as on the floor, 1 = vacuum only, 2 = pass only, 3 = no access."
         }
       }
     },
     "delete_map_zone": {
       "name": "Delete map zone",
-      "description": "Deletes a no-go or no-mop zone.",
+      "description": "Deletes a no-go zone, no-mop zone or carpet.",
       "fields": {
         "zone_id": {
           "name": "Zone ID",
@@ -495,7 +499,7 @@
         },
         "zone_type": {
           "name": "Zone type",
-          "description": "vw (no-go) or mw (no-mop)."
+          "description": "vw (no-go), mw (no-mop) or ct (carpet)."
         },
         "map_id": {
           "name": "Map ID",
