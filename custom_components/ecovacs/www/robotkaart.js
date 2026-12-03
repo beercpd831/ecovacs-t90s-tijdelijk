@@ -92,7 +92,7 @@ const CSS = `
 .side{display:flex;flex-direction:column;gap:20px;min-width:0}
 .map{width:100%;height:auto;max-height:76vh;touch-action:pan-y;user-select:none;-webkit-user-select:none;border-radius:8px}
 .map text{font-size:var(--fs);fill:var(--mut);font-variant-numeric:tabular-nums}
-.map .gridl{stroke:var(--ln);stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
+.map .gridl{stroke:#000;stroke-opacity:.13;stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
 .map .carpet{fill:rgba(140,154,163,.16);stroke:var(--mut);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
 .map .zone .shp{fill:rgba(229,103,95,.22);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
 .map .zone.sel .shp{fill:rgba(229,103,95,.34);stroke-width:3}
