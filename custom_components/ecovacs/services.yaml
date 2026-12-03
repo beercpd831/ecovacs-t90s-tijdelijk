@@ -1,0 +1,21 @@
+raw_get_positions:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+raw_command:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+  fields:
+    command:
+      required: true
+      example: getMapSet
+      selector:
+        text:
+    params:
+      required: false
+      example: '{"mid": "123456", "type": "vw"}'
+      selector:
+        object:

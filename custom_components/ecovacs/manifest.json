@@ -1,0 +1,29 @@
+{
+  "domain": "ecovacs",
+  "name": "Ecovacs (tijdelijke login2- en T90S-fix)",
+  "categories": [
+    "appliances_cleaning.cleaning",
+    "garden_plants"
+  ],
+  "codeowners": [
+    "@beercpd831"
+  ],
+  "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
+  "documentation": "https://github.com/beercpd831/ecovacs-t90s-tijdelijk",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "loggers": [
+    "sleekxmppfs",
+    "sucks",
+    "deebot_client"
+  ],
+  "requirements": [
+    "py-sucks==0.9.11",
+    "deebot-client==18.7.0"
+  ],
+  "version": "2026.11.3+login2.3",
+  "issue_tracker": "https://github.com/beercpd831/ecovacs-t90s-tijdelijk/issues"
+}
