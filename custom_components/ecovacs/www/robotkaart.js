@@ -19,6 +19,9 @@ const LAYERS = {
   ct: { name: 'Tapijt', plural: 'Tapijten', edit: false },
 };
 
+// Kamersoort uit de robot (als de kamer geen eigen naam heeft)
+const ROOMS = ['Kamer', 'Woonkamer', 'Eetkamer', 'Slaapkamer', 'Studeerkamer', 'Keuken', 'Badkamer', 'Wasruimte', 'Lounge', 'Berging', 'Kinderkamer', 'Serre', 'Gang', 'Balkon', 'Fitnessruimte'];
+
 const nl = (v, d = 1) => v.toLocaleString('nl-NL', { minimumFractionDigits: d, maximumFractionDigits: d });
 const parseNl = s => { const v = parseFloat(String(s).trim().replace(/\s/g, '').replace(',', '.')); return Number.isFinite(v) ? v : null; };
 const snap = v => Math.round(v / SNAP) * SNAP;
@@ -28,6 +31,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 // Een zone is intern { shape:'rect', x1,y1,x2,y2 } | { shape:'circle', cx,cy,r } | { shape:'poly', pts }
 // in millimeters van de robotkaart (x naar rechts, y omhoog).
 export function shapeFromPoints(pts) {
+  if (pts.length === 2) return { shape: 'line', x1: pts[0][0], y1: pts[0][1], x2: pts[1][0], y2: pts[1][1] };
   if (pts.length === 4) {
     const xs = [...new Set(pts.map(p => p[0]))], ys = [...new Set(pts.map(p => p[1]))];
     if (xs.length === 2 && ys.length === 2) return { shape: 'rect', x1: Math.min(...xs), x2: Math.max(...xs), y1: Math.min(...ys), y2: Math.max(...ys) };
@@ -42,6 +46,7 @@ export function shapeFromPoints(pts) {
   return { shape: 'poly', pts: pts.map(p => [p[0], p[1]]) };
 }
 export function pointsFromShape(s) {
+  if (s.shape === 'line') return [[s.x1, s.y1], [s.x2, s.y2]].map(p => p.map(Math.round));
   if (s.shape === 'rect') return [[s.x1, s.y2], [s.x2, s.y2], [s.x2, s.y1], [s.x1, s.y1]].map(p => p.map(Math.round));
   if (s.shape === 'circle') {
     // omgeschreven veelhoek: de hele cirkel valt binnen de zone
@@ -53,12 +58,13 @@ export function pointsFromShape(s) {
 const samePts = (a, b) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
 const bbox = s => {
   if (s.shape === 'rect') return { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 };
+  if (s.shape === 'line') return { x1: Math.min(s.x1, s.x2), y1: Math.min(s.y1, s.y2), x2: Math.max(s.x1, s.x2), y2: Math.max(s.y1, s.y2) };
   if (s.shape === 'circle') return { x1: s.cx - s.r, y1: s.cy - s.r, x2: s.cx + s.r, y2: s.cy + s.r };
   const xs = s.pts.map(p => p[0]), ys = s.pts.map(p => p[1]);
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
 };
 function moveShape(s, dx, dy) {
-  if (s.shape === 'rect') return { ...s, x1: s.x1 + dx, x2: s.x2 + dx, y1: s.y1 + dy, y2: s.y2 + dy };
+  if (s.shape === 'rect' || s.shape === 'line') return { ...s, x1: s.x1 + dx, x2: s.x2 + dx, y1: s.y1 + dy, y2: s.y2 + dy };
   if (s.shape === 'circle') return { ...s, cx: s.cx + dx, cy: s.cy + dy };
   return { ...s, pts: s.pts.map(p => [p[0] + dx, p[1] + dy]) };
 }
@@ -92,10 +98,14 @@ const CSS = `
 .side{display:flex;flex-direction:column;gap:20px;min-width:0}
 .map{width:100%;height:auto;max-height:76vh;touch-action:pan-y;user-select:none;-webkit-user-select:none;border-radius:8px}
 .map text{font-size:var(--fs);fill:var(--mut);font-variant-numeric:tabular-nums}
+.map text.room{fill:#16202a;fill-opacity:.62;font-size:calc(var(--fs) * 1.2);font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
 .map .gridl{stroke:#000;stroke-opacity:.13;stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
 .map .carpet{fill:rgba(140,154,163,.16);stroke:var(--mut);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
 .map .zone .shp{fill:rgba(229,103,95,.22);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
 .map .zone.sel .shp{fill:rgba(229,103,95,.34);stroke-width:3}
+.map .zone line.shp{stroke-width:3;stroke-linecap:round}
+.map .zone.sel line.shp{stroke-width:5}
+.map .hitl{stroke:transparent;stroke-width:26;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
 .map .zone.del .shp{fill:none;stroke-dasharray:4 4;opacity:.6}
 .map .zone.ro .shp{cursor:default;fill:rgba(110,168,254,.16);stroke:var(--grid)}
 .map .zone text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;pointer-events:none;font-weight:600}
@@ -155,7 +165,7 @@ class RobotKaartCard extends TB.Base {
     const S = this.S;
     S.loading = true; S.err = null; if (!keepMsg) S.msg = null; this._draw();
     try {
-      const [data] = await Promise.all([this.call('get_map_zones', { types: Object.keys(LAYERS) }), this.loadMaps()]);
+      const [data] = await Promise.all([this.call('get_map_zones', { types: [...Object.keys(LAYERS), 'ar'] }), this.loadMaps()]);
       // de robot kan meer kaarten hebben (verdiepingen): alles hieronder hoort bij de kaart die hij nu gebruikt
       if (S.mapId !== data.map_id) { S.origin = null; if (S.mapUrl) URL.revokeObjectURL(S.mapUrl); S.mapUrl = null; S.vb = null; S.sel = null; }
       S.mapId = data.map_id;
@@ -163,6 +173,8 @@ class RobotKaartCard extends TB.Base {
       S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
       S.robot = data.robot;
       S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => ({ key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points), orig: z.points.map(p => [p[0], p[1]]), del: false }));
+      // kamers: [id, naam, soort, .., .., x, y, ...]; de naam is leeg zolang je hem in de app niet hebt gewijzigd
+      S.rooms = data.zones.filter(z => z.type === 'ar' && Array.isArray(z.raw) && z.raw.length > 6).map(z => ({ name: String(z.raw[1] || '').trim() || ROOMS[+z.raw[2]] || 'Kamer', x: +z.raw[5], y: +z.raw[6] })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y));
       if (!S.zones.some(z => z.key === S.sel)) S.sel = null;
       if (!S.origin) this.defaultOrigin();
     } catch (e) { S.err = 'Kaartgegevens ophalen lukt niet: ' + (e.message || e.code || e); }
@@ -216,6 +228,7 @@ class RobotKaartCard extends TB.Base {
   fields(z) {
     const s = z.s, o = this.S.origin, b = bbox(s);
     if (s.shape === 'circle') { const [x, y] = this.u(s.cx, s.cy); return { x, y, d: s.r / 5 }; }
+    if (s.shape === 'line') { const [x, y] = this.u(s.x1, s.y1), [x2, y2] = this.u(s.x2, s.y2); return { x, y, x2, y2 }; }
     const [ax, ay] = this.u(o.dx > 0 ? b.x1 : b.x2, o.dy > 0 ? b.y1 : b.y2);
     return { x: ax, y: ay, w: (b.x2 - b.x1) / 10, h: (b.y2 - b.y1) / 10 };
   }
@@ -225,6 +238,11 @@ class RobotKaartCard extends TB.Base {
       if (f === 'd') { if (v * 10 < MIN) return 'Diameter is minstens ' + MIN / 10 + ' cm.'; s.r = Math.round(v * 5); }
       else { const [x, y] = this.r(f === 'x' ? v : cur.x, f === 'y' ? v : cur.y); s.cx = Math.round(x); s.cy = Math.round(y); }
       return null;
+    }
+    if (s.shape === 'line') {
+      const n = { ...cur, [f]: v }, [ax, ay] = this.r(n.x, n.y), [bx, by] = this.r(n.x2, n.y2);
+      if (Math.hypot(bx - ax, by - ay) < MIN) return 'Een lijn is minstens ' + MIN / 10 + ' cm lang.';
+      Object.assign(s, { x1: Math.round(ax), y1: Math.round(ay), x2: Math.round(bx), y2: Math.round(by) }); return null;
     }
     if ((f === 'w' || f === 'h') && v * 10 < MIN) return (f === 'w' ? 'Breedte' : 'Diepte') + ' is minstens ' + MIN / 10 + ' cm.';
     const n = { ...cur, [f]: v }, [px, py] = this.r(n.x, n.y), w = n.w * 10, h = n.h * 10;
@@ -236,10 +254,11 @@ class RobotKaartCard extends TB.Base {
   changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || !samePts(pointsFromShape(z.s), z.orig); }
   pending() { return this.S.zones.filter(z => this.changed(z)); }
   label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : 'Nieuwe zone ' + z.n; }
-  size(z) { const s = z.s, b = bbox(s); return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
+  size(z) { const s = z.s, b = bbox(s); if (s.shape === 'line') return 'lijn ' + nl(Math.hypot(s.x2 - s.x1, s.y2 - s.y1) / 10, 0) + ' cm'; return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
 
   // ---- tekenen ----------------------------------------------------------
   svgShape(s, cls, extra = '') {
+    if (s.shape === 'line') return `<line class="${cls}" x1="${s.x1 / MM}" y1="${-s.y1 / MM}" x2="${s.x2 / MM}" y2="${-s.y2 / MM}" ${extra}/><line class="hitl" x1="${s.x1 / MM}" y1="${-s.y1 / MM}" x2="${s.x2 / MM}" y2="${-s.y2 / MM}"/>`;
     if (s.shape === 'rect') return `<rect class="${cls}" x="${s.x1 / MM}" y="${-s.y2 / MM}" width="${(s.x2 - s.x1) / MM}" height="${(s.y2 - s.y1) / MM}" ${extra}/>`;
     if (s.shape === 'circle') return `<circle class="${cls}" cx="${s.cx / MM}" cy="${-s.cy / MM}" r="${s.r / MM}" ${extra}/>`;
     return `<polygon class="${cls}" points="${s.pts.map(p => p[0] / MM + ',' + -p[1] / MM).join(' ')}" ${extra}/>`;
@@ -248,6 +267,7 @@ class RobotKaartCard extends TB.Base {
     const s = z.s, b = bbox(s);
     if (s.shape === 'rect') return [['nw', b.x1, b.y2], ['ne', b.x2, b.y2], ['se', b.x2, b.y1], ['sw', b.x1, b.y1]];
     if (s.shape === 'circle') return [['r', s.cx + s.r, s.cy]];
+    if (s.shape === 'line') return [['a', s.x1, s.y1], ['b', s.x2, s.y2]];
     return [];
   }
   dyn() {
@@ -293,6 +313,7 @@ class RobotKaartCard extends TB.Base {
 <svg class="map${S.pick ? ' pick' : ''}" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" style="--fs:${11 * upp}px" role="img" aria-label="Plattegrond met zones">
 <image href="${S.mapUrl}" x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}"/>
 <g id="grid">${this.grid()}</g>
+${(S.rooms || []).map(r => `<text class="room" x="${r.x / MM}" y="${-r.y / MM}">${esc(r.name)}</text>`).join('')}
 ${S.dock ? `<rect class="dock" x="${S.dock.x / MM - 4 * upp}" y="${-S.dock.y / MM - 4 * upp}" width="${8 * upp}" height="${8 * upp}" rx="${1.5 * upp}"/>` : ''}
 ${S.robot ? `<circle class="bot" cx="${S.robot.x / MM}" cy="${-S.robot.y / MM}" r="${ROBOT_R / MM}"/>` : ''}
 <g id="dyn">${this.dyn()}</g></svg>
@@ -308,6 +329,7 @@ ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())
       const fld = (k, lab, val) => `<label class="fld"><span>${lab}</span><input data-f="${k}" inputmode="decimal" autocomplete="off" value="${nl(val)}"></label>`;
       form = `<div class="grp"><span class="lbl">${esc(this.label(z))} (cm)</span><div class="form">${c
         ? fld('x', 'Midden X', f.x) + fld('y', 'Midden Y', f.y) + fld('d', 'Diameter', f.d)
+        : z.s.shape === 'line' ? fld('x', 'Begin X', f.x) + fld('y', 'Begin Y', f.y) + fld('x2', 'Eind X', f.x2) + fld('y2', 'Eind Y', f.y2)
         : fld('x', 'X tot de zone', f.x) + fld('y', 'Y tot de zone', f.y) + fld('w', 'Breedte (langs X)', f.w) + fld('h', 'Diepte (langs Y)', f.h)}</div>
 <div class="msg err" id="ferr" hidden></div>${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c ? '<div class="sub">De Ecovacs-app toont ronde zones niet. Je ziet en beheert ze alleen hier.</div>' : ''}
 <div class="btns"><button class="on" data-a="del">Zone verwijderen</button></div></div>`;
@@ -315,7 +337,7 @@ ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())
     const prev = this.prev();
     return `<div class="card"><span class="lbl">${LAYERS.vw.plural}</span>
 <div class="zl">${rows || '<div class="sub">Nog geen zones.</div>'}</div>
-<div class="btns"><button class="on" data-a="addrect" ${busy ? 'disabled' : ''}>+ Rechthoek</button><button class="on" data-a="addcircle" ${busy ? 'disabled' : ''}>+ Rond</button></div>
+<div class="btns"><button class="on" data-a="addrect" ${busy ? 'disabled' : ''}>+ Rechthoek</button><button class="on" data-a="addline" ${busy ? 'disabled' : ''}>+ Lijn</button><button class="on" data-a="addcircle" ${busy ? 'disabled' : ''}>+ Rond</button></div>
 ${form}</div>
 <div class="card"><span class="lbl">Nulpunt</span>
 <div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
@@ -406,6 +428,11 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     if (!D.moved && Math.hypot(x - D.x0, y - D.y0) < 3 * (this._upp || 0.3) * MM) return;
     D.moved = true;
     if (!D.h) D.z.s = moveShape(s0, dx, dy);
+    else if (D.h === 'a' || D.h === 'b') {
+      // een eindpunt van een lijn: het andere blijft liggen
+      const a = D.h === 'a', px = snap((a ? s0.x1 : s0.x2) + (x - D.x0)), py = snap((a ? s0.y1 : s0.y2) + (y - D.y0)), ox = a ? s0.x2 : s0.x1, oy = a ? s0.y2 : s0.y1;
+      if (Math.hypot(px - ox, py - oy) >= MIN) D.z.s = a ? { ...s0, x1: px, y1: py } : { ...s0, x2: px, y2: py };
+    }
     else if (D.h === 'r') D.z.s = { ...s0, r: Math.max(MIN / 2, snap(Math.hypot(x - s0.cx, y - s0.cy))) };
     else {
       let { x1, x2, y1, y2 } = s0;
@@ -422,10 +449,10 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     if (a === 'reload') { S.sel = null; S.pick = false; this.load(); return; }
     if (a === 'pick') { S.pick = !S.pick; this._draw(); return; }
     if (a === 'flipx' || a === 'flipy') { S.origin = { ...S.origin, [a === 'flipx' ? 'dx' : 'dy']: -S.origin[a === 'flipx' ? 'dx' : 'dy'] }; this.savePrefs(); this._draw(); return; }
-    if (a === 'addrect' || a === 'addcircle') {
+    if (a === 'addrect' || a === 'addcircle' || a === 'addline') {
       // midden in beeld, een halve meter groot
       const cx = snap((S.vb.x + S.vb.w / 2) * MM), cy = snap(-(S.vb.y + S.vb.h / 2) * MM), n = ++S.n;
-      S.zones.push({ key: 'n' + n, n, id: null, type: 'vw', orig: [], del: false, s: a === 'addrect' ? { shape: 'rect', x1: cx - 250, x2: cx + 250, y1: cy - 250, y2: cy + 250 } : { shape: 'circle', cx, cy, r: 250 } });
+      S.zones.push({ key: 'n' + n, n, id: null, type: 'vw', orig: [], del: false, s: a === 'addrect' ? { shape: 'rect', x1: cx - 250, x2: cx + 250, y1: cy - 250, y2: cy + 250 } : a === 'addline' ? { shape: 'line', x1: cx - 500, y1: cy, x2: cx + 500, y2: cy } : { shape: 'circle', cx, cy, r: 250 } });
       S.sel = 'n' + n; S.msg = null; this.paint(); return;
     }
     if (a === 'del' && z) { if (z.id == null) { S.zones = S.zones.filter(q => q !== z); S.sel = null; } else z.del = true; S.msg = null; this.paint(); return; }
