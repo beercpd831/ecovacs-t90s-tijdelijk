@@ -24,11 +24,11 @@ Het protocol (`getMapSet_V2` / `setMapSet_V2`) is afgekeken van de Ecovacs-app; 
 
 ## Dashboardkaart: no-go-zones op maat
 
-De integratie levert een dashboardkaart mee (`custom_components/ecovacs/www/robotkaart.js`), bereikbaar op `/ecovacs_tijdelijk/robotkaart.js`. Daarmee versleep je no-go-zones op de plattegrond of vul je positie en afmeting in centimeters in, gemeten vanaf een zelf gekozen nulpunt. Rechthoekig en rond (rond wordt een veelhoek van 16 punten). De robot verandert pas bij "Opslaan naar robot". Heeft de robot meer kaarten, dan bewerk je de kaart die hij op dat moment gebruikt; het nulpunt wordt per kaart bewaard.
+De integratie levert een dashboardkaart mee (`custom_components/ecovacs/www/robotkaart.js`), bereikbaar op `/ecovacs_tijdelijk/robotkaart.js`. Daarmee versleep je no-go-zones op de plattegrond of vul je positie en afmeting in centimeters in, gemeten vanaf een zelf gekozen nulpunt. Rechthoekig en rond (rond wordt een veelhoek van 16 punten; de Ecovacs-app toont zo'n zone niet). De robot verandert pas bij "Opslaan naar robot". Heeft de robot meer kaarten, dan bewerk je de kaart die hij op dat moment gebruikt; het nulpunt wordt per kaart bewaard.
 
 De kaart gebruikt de huisstijl van deze installatie en laadt daarvoor `/local/tb/common.js?v=4`; zonder dat bestand werkt hij niet.
 
-1. Dashboardbron toevoegen: `/ecovacs_tijdelijk/robotkaart.js?v=3`, type JavaScript-module.
+1. Dashboardbron toevoegen: `/ecovacs_tijdelijk/robotkaart.js?v=4`, type JavaScript-module.
 2. Kaart toevoegen:
 
 ```yaml

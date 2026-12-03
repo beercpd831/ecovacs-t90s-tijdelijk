@@ -309,7 +309,7 @@ ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())
       form = `<div class="grp"><span class="lbl">${esc(this.label(z))} (cm)</span><div class="form">${c
         ? fld('x', 'Midden X', f.x) + fld('y', 'Midden Y', f.y) + fld('d', 'Diameter', f.d)
         : fld('x', 'X tot de zone', f.x) + fld('y', 'Y tot de zone', f.y) + fld('w', 'Breedte (langs X)', f.w) + fld('h', 'Diepte (langs Y)', f.h)}</div>
-<div class="msg err" id="ferr" hidden></div>${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet.</div>' : ''}
+<div class="msg err" id="ferr" hidden></div>${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c ? '<div class="sub">De Ecovacs-app toont ronde zones niet. Je ziet en beheert ze alleen hier.</div>' : ''}
 <div class="btns"><button class="on" data-a="del">Zone verwijderen</button></div></div>`;
     } else if (z) form = `<div class="grp"><span class="lbl">${esc(this.label(z))}</span><div class="sub">Deze zone wordt bij opslaan verwijderd.</div><div class="btns"><button class="on" data-a="undel">Toch houden</button></div></div>`;
     const prev = this.prev();
