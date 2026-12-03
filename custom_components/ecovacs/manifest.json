@@ -24,6 +24,6 @@
     "py-sucks==0.9.11",
     "deebot-client==18.7.0"
   ],
-  "version": "2026.11.3+login2.3",
+  "version": "2026.12.0+tijdelijk.4",
   "issue_tracker": "https://github.com/beercpd831/ecovacs-t90s-tijdelijk/issues"
 }

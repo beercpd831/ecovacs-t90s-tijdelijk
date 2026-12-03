@@ -1,0 +1,117 @@
+"""Read and edit map zones of newer DEEBOT models (TEMPORARY, not in core).
+
+Protocol learned from the Ecovacs app (Android) on a DEEBOT T90S PRO OMNI
+(298z64, firmware 1.75.1):
+
+- read:  getMapSet_V2 {mid, type}  -> subsets: base64 + zstd JSON, one list
+         per zone: [id, <meta...>, x1, y1, x2, y2, ...] in millimetres
+- write: setMapSet_V2 {mid, subsets: [{type, act, value, mssid, isCustom}]}
+         act add (no mssid) / mod / del; value "[x1,y1,x2,y2,...]"
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from deebot_client.rs.util import decompress_base64_data
+import orjson
+
+from homeassistant.exceptions import HomeAssistantError
+
+CMD_GET = "getMapSet_V2"
+CMD_SET = "setMapSet_V2"
+
+# Number of leading fields (including the id) before the coordinates start
+_LEADING_FIELDS = {"vw": 2, "mw": 2, "na": 2, "ct": 3, "gd": 4}
+EDITABLE_TYPES = ("vw", "mw")
+DEFAULT_TYPES = ("vw", "mw", "ct")
+
+
+def decode_subsets(value: str) -> list[list[Any]]:
+    """Decode the compressed subsets string of a getMapSet_V2 response."""
+    data = orjson.loads(decompress_base64_data(value))
+    if not isinstance(data, list):
+        raise HomeAssistantError("Unexpected map set data")
+    return data
+
+
+def parse_zone(zone_type: str, subset: list[Any]) -> dict[str, Any]:
+    """Turn one subset into {id, meta, points}; points is None when unknown."""
+    result: dict[str, Any] = {"type": zone_type, "id": str(subset[0]), "raw": subset}
+    leading = _LEADING_FIELDS.get(zone_type)
+    if leading is None:
+        result["points"] = None
+        return result
+    coords = subset[leading:]
+    result["meta"] = [str(v) for v in subset[1:leading]]
+    if len(coords) < 4 or len(coords) % 2:
+        result["points"] = None
+        return result
+    try:
+        numbers = [round(float(v)) for v in coords]
+    except (TypeError, ValueError):
+        result["points"] = None
+        return result
+    result["points"] = [
+        [numbers[i], numbers[i + 1]] for i in range(0, len(numbers), 2)
+    ]
+    return result
+
+
+def points_to_value(points: list[list[float]]) -> str:
+    """Format points the way the app does: "[x1,y1,x2,y2,...]" in whole mm."""
+    if len(points) < 2:
+        raise HomeAssistantError("A zone needs at least two points")
+    flat: list[str] = []
+    for point in points:
+        if len(point) != 2:
+            raise HomeAssistantError("Every point needs an x and a y value")
+        flat.extend(str(round(float(v))) for v in point)
+    return "[" + ",".join(flat) + "]"
+
+
+def build_set_params(
+    map_id: str,
+    zone_type: str,
+    points: list[list[float]],
+    zone_id: str | None,
+) -> dict[str, Any]:
+    """Build the setMapSet_V2 parameters to add (no id) or modify a zone."""
+    _check_editable(zone_type)
+    subset: dict[str, Any] = {
+        "type": zone_type,
+        "act": "add" if zone_id is None else "mod",
+        "value": points_to_value(points),
+    }
+    if zone_id is not None:
+        subset["mssid"] = str(zone_id)
+    subset["isCustom"] = "1"
+    return {"mid": str(map_id), "subsets": [subset]}
+
+
+def build_delete_params(map_id: str, zone_type: str, zone_id: str) -> dict[str, Any]:
+    """Build the setMapSet_V2 parameters to delete a zone."""
+    _check_editable(zone_type)
+    return {
+        "mid": str(map_id),
+        "subsets": [{"type": zone_type, "act": "del", "mssid": str(zone_id)}],
+    }
+
+
+def _check_editable(zone_type: str) -> None:
+    if zone_type not in EDITABLE_TYPES:
+        raise HomeAssistantError(
+            f"Zone type {zone_type} cannot be edited (allowed: {EDITABLE_TYPES})"
+        )
+
+
+def response_body(response: dict[str, Any], command: str) -> dict[str, Any]:
+    """Return resp.body of a raw command response, raising on a device error."""
+    body = (response.get("resp") or {}).get("body") or {}
+    if response.get("ret") != "ok" or body.get("code") != 0:
+        raise HomeAssistantError(
+            f"{command} failed: {body.get('code')} {body.get('msg')}"
+            if body
+            else f"{command} failed: {response}"
+        )
+    return body

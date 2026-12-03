@@ -11,7 +11,7 @@ raw_command:
   fields:
     command:
       required: true
-      example: getMapSet
+      example: getMapSet_V2
       selector:
         text:
     params:
@@ -19,3 +19,63 @@ raw_command:
       example: '{"mid": "123456", "type": "vw"}'
       selector:
         object:
+get_map_zones:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+  fields:
+    types:
+      required: false
+      example: '["vw", "mw", "ct"]'
+      selector:
+        object:
+set_map_zone:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+  fields:
+    points:
+      required: true
+      example: "[[3000, 150], [3300, 150], [3300, -150], [3000, -150]]"
+      selector:
+        object:
+    zone_type:
+      required: false
+      default: vw
+      selector:
+        select:
+          options:
+            - vw
+            - mw
+    zone_id:
+      required: false
+      selector:
+        text:
+    map_id:
+      required: false
+      selector:
+        text:
+delete_map_zone:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+  fields:
+    zone_id:
+      required: true
+      selector:
+        text:
+    zone_type:
+      required: false
+      default: vw
+      selector:
+        select:
+          options:
+            - vw
+            - mw
+    map_id:
+      required: false
+      selector:
+        text:

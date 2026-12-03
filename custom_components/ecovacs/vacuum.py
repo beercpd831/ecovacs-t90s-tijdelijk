@@ -25,12 +25,13 @@ from homeassistant.components.vacuum import (
     VacuumEntityFeature,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import slugify
 
-from . import EcovacsConfigEntry
+from . import _map_editor
 from .const import DOMAIN
+from .controller import EcovacsConfigEntry
 from .entity import EcovacsEntity, EcovacsLegacyEntity
 from .util import get_name_key
 
@@ -197,11 +198,14 @@ class EcovacsLegacyVacuum(EcovacsLegacyEntity, StateVacuumEntity):
             translation_key="vacuum_raw_get_positions_not_supported",
         )
 
-    async def async_raw_command(
-        self, command: str, params: dict[str, Any] | None = None
-    ) -> None:
-        """Raw commands are not available on legacy (XMPP) devices."""
-        raise ServiceValidationError("raw_command is not supported by this device")
+    # TEMPORARY additions, not in the built-in integration
+    async def _async_not_supported(self, *args: Any, **kwargs: Any) -> None:
+        raise ServiceValidationError("Not supported by this (legacy) device")
+
+    async_raw_command = _async_not_supported
+    async_get_map_zones = _async_not_supported
+    async_set_map_zone = _async_not_supported
+    async_delete_map_zone = _async_not_supported
 
 
 _STATE_TO_VACUUM_STATE = {
@@ -431,16 +435,77 @@ class EcovacsVacuum(
 
         return await self._device.execute_command(position_commands[0])
 
+    # TEMPORARY additions, not in the built-in integration
     async def async_raw_command(
         self, command: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Send any command to the device and return its raw response (TEMPORARY)."""
+        """Send any command to the device and return its raw response."""
         _LOGGER.debug("async_raw_command %s with %s", command, params)
         if not (custom := self._capability.custom):
-            raise ServiceValidationError(
-                "raw_command is not supported by this device"
-            )
+            raise ServiceValidationError("raw_command is not supported by this device")
         return await self._device.execute_command(custom.set(command, params or {}))
+
+    async def _async_map_positions(self) -> dict[str, Any]:
+        """Return the position data, which also holds the current map id."""
+        response = await self.async_raw_get_positions()
+        return _map_editor.response_body(response, "getPos").get("data") or {}
+
+    async def async_get_map_zones(
+        self, types: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Return the zones of the current map, with points in millimetres."""
+        positions = await self._async_map_positions()
+        if not (map_id := positions.get("mid")):
+            raise HomeAssistantError("The device did not report a map id")
+        zones: list[dict[str, Any]] = []
+        for zone_type in types or _map_editor.DEFAULT_TYPES:
+            body = _map_editor.response_body(
+                await self.async_raw_command(
+                    _map_editor.CMD_GET, {"mid": map_id, "type": zone_type}
+                ),
+                _map_editor.CMD_GET,
+            )
+            subsets = (body.get("data") or {}).get("subsets")
+            if not subsets:
+                continue
+            zones.extend(
+                _map_editor.parse_zone(zone_type, subset)
+                for subset in _map_editor.decode_subsets(subsets)
+            )
+        return {
+            "map_id": map_id,
+            "zones": zones,
+            "dock": positions.get("chargePos"),
+            "robot": positions.get("deebotPos"),
+        }
+
+    async def async_set_map_zone(
+        self,
+        points: list[list[float]],
+        zone_type: str = "vw",
+        zone_id: str | None = None,
+        map_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Add a zone (no zone_id) or change an existing one."""
+        if map_id is None:
+            map_id = (await self._async_map_positions()).get("mid")
+        params = _map_editor.build_set_params(map_id, zone_type, points, zone_id)
+        return _map_editor.response_body(
+            await self.async_raw_command(_map_editor.CMD_SET, params),
+            _map_editor.CMD_SET,
+        )
+
+    async def async_delete_map_zone(
+        self, zone_id: str, zone_type: str = "vw", map_id: str | None = None
+    ) -> dict[str, Any]:
+        """Delete a zone."""
+        if map_id is None:
+            map_id = (await self._async_map_positions()).get("mid")
+        params = _map_editor.build_delete_params(map_id, zone_type, zone_id)
+        return _map_editor.response_body(
+            await self.async_raw_command(_map_editor.CMD_SET, params),
+            _map_editor.CMD_SET,
+        )
 
     @callback
     def _check_segments_changed(self) -> None:

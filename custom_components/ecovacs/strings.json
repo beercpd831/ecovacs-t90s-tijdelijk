@@ -441,15 +441,65 @@
     },
     "raw_command": {
       "name": "Raw command",
-      "description": "Sends any command to the device and returns the raw response. Temporary helper for reading and editing map zones.",
+      "description": "Sends any command to the device and returns the raw response.",
       "fields": {
         "command": {
           "name": "Command",
-          "description": "Ecovacs command name, for example getMapSet."
+          "description": "Ecovacs command name, for example getMapSet_V2."
         },
         "params": {
           "name": "Parameters",
           "description": "Command parameters as an object."
+        }
+      }
+    },
+    "get_map_zones": {
+      "name": "Get map zones",
+      "description": "Returns the zones of the current map (no-go, no-mop, carpets) with their corner points in millimetres, plus the dock and device position.",
+      "fields": {
+        "types": {
+          "name": "Types",
+          "description": "Zone types to read: vw (no-go), mw (no-mop), ct (carpet). Default: all three."
+        }
+      }
+    },
+    "set_map_zone": {
+      "name": "Set map zone",
+      "description": "Adds a no-go or no-mop zone, or changes an existing one when a zone ID is given.",
+      "fields": {
+        "points": {
+          "name": "Points",
+          "description": "Corner points as [[x, y], ...] in millimetres, map coordinates."
+        },
+        "zone_type": {
+          "name": "Zone type",
+          "description": "vw (no-go) or mw (no-mop)."
+        },
+        "zone_id": {
+          "name": "Zone ID",
+          "description": "ID of the zone to change. Leave empty to add a new zone."
+        },
+        "map_id": {
+          "name": "Map ID",
+          "description": "Map to edit. Default: the current map."
+        }
+      }
+    },
+    "delete_map_zone": {
+      "name": "Delete map zone",
+      "description": "Deletes a no-go or no-mop zone.",
+      "fields": {
+        "zone_id": {
+          "name": "Zone ID",
+          "description": "ID of the zone to delete."
+        },
+        "zone_type": {
+          "name": "Zone type",
+          "description": "vw (no-go) or mw (no-mop)."
+        },
+        "map_id": {
+          "name": "Map ID",
+          "description": "Map to edit. Default: the current map."
         }
       }
     }
