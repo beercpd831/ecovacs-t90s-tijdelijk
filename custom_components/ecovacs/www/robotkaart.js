@@ -155,8 +155,11 @@ class RobotKaartCard extends TB.Base {
     const S = this.S;
     S.loading = true; S.err = null; if (!keepMsg) S.msg = null; this._draw();
     try {
-      const [data] = await Promise.all([this.call('get_map_zones', { types: Object.keys(LAYERS) }), S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
+      const [data] = await Promise.all([this.call('get_map_zones', { types: Object.keys(LAYERS) }), this.loadMaps()]);
+      // de robot kan meer kaarten hebben (verdiepingen): alles hieronder hoort bij de kaart die hij nu gebruikt
+      if (S.mapId !== data.map_id) { S.origin = null; if (S.mapUrl) URL.revokeObjectURL(S.mapUrl); S.mapUrl = null; S.vb = null; S.sel = null; }
       S.mapId = data.map_id;
+      await Promise.all([S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
       S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
       S.robot = data.robot;
       S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => ({ key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points), orig: z.points.map(p => [p[0], p[1]]), del: false }));
@@ -182,13 +185,22 @@ class RobotKaartCard extends TB.Base {
     const pad = 4, lab = 16; S.vb = { x: vb[0] - lab, y: vb[1] - pad, w: vb[2] + lab + pad, h: vb[3] + pad + lab * 0.6 }; S.img = { x: vb[0], y: vb[1], w: vb[2], h: vb[3] };
     S.mapUrl = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
   }
+  async loadMaps() {
+    // lijst van kaarten op de robot, alleen voor de naam en de melding bij meer kaarten
+    try { const r = await this.call('raw_command', { command: 'getCachedMapInfo', params: {} }), info = r?.resp?.body?.data?.info; // lege plekken (niet opgebouwd, id 0) tellen niet mee
+      this.S.maps = Array.isArray(info) ? info.filter(m => m.mid && String(m.mid) !== '0' && m.built != 0).map(m => ({ id: String(m.mid), name: m.name || '', using: m.using == 1 })) : []; }
+    catch (e) { this.S.maps = this.S.maps || []; }
+  }
+  mapName() { const S = this.S, m = (S.maps || []).find(q => q.id === String(S.mapId)), i = (S.maps || []).indexOf(m); return m ? (m.name || 'Kaart ' + (i + 1)) : 'Kaart ' + (S.mapId || ''); }
+  // het nulpunt wordt per kaart bewaard: { <entity>: { maps: { <kaart-id>: nulpunt } } }
   async loadPrefs() {
-    try { const r = await this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }); const o = r?.value?.[this._c.entity]; if (o && Number.isFinite(o.x) && Number.isFinite(o.y)) this.S.origin = o; }
+    try { const r = await this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }); const e = r?.value?.[this._c.entity], o = e?.maps?.[this.S.mapId]; if (o && Number.isFinite(o.x) && Number.isFinite(o.y)) this.S.origin = o; }
     catch (e) { /* geen voorkeur opgeslagen */ }
   }
   savePrefs() {
-    this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }).catch(() => null).then(r =>
-      this._h.connection.sendMessagePromise({ type: 'frontend/set_user_data', key: 'robotkaart', value: { ...(r?.value || {}), [this._c.entity]: this.S.origin } })).catch(() => null);
+    const id = this.S.mapId, o = this.S.origin;
+    this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }).catch(() => null).then(r => { const v = r?.value || {}, e = v[this._c.entity] || {};
+      return this._h.connection.sendMessagePromise({ type: 'frontend/set_user_data', key: 'robotkaart', value: { ...v, [this._c.entity]: { maps: { ...(e.maps || {}), [id]: o } } } }); }).catch(() => null);
   }
   defaultOrigin() {
     // hoek linksonder van de plattegrond: daar meet je vanaf twee muren
@@ -284,6 +296,7 @@ class RobotKaartCard extends TB.Base {
 ${S.dock ? `<rect class="dock" x="${S.dock.x / MM - 4 * upp}" y="${-S.dock.y / MM - 4 * upp}" width="${8 * upp}" height="${8 * upp}" rx="${1.5 * upp}"/>` : ''}
 ${S.robot ? `<circle class="bot" cx="${S.robot.x / MM}" cy="${-S.robot.y / MM}" r="${ROBOT_R / MM}"/>` : ''}
 <g id="dyn">${this.dyn()}</g></svg>
+${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())}, de kaart die de robot nu gebruikt. Een andere kaart bewerk je door er in de Ecovacs-app naar te wisselen en hier opnieuw op te halen.</div>` : ''}
 <div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : 'Sleep een zone of een hoekpunt, of vul de maten in.'}</div></div>`;
     return `<style>${CSS}</style>${head}<div class="cols">${map}<div class="side" id="side">${this.side()}</div></div>`;
   }
@@ -317,7 +330,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   chipsHtml() {
     const S = this.S, st = this._h?.states[this._c.entity], pend = this.S.zones ? this.pending().length : 0;
     const T = { docked: ['op laadstation', '--bat'], cleaning: ['maakt schoon', '--grid'], returning: ['rijdt terug', '--grid'], paused: ['gepauzeerd', '--own'], idle: ['staat stil', '--mut'], error: ['storing', '--bad'] }[st?.state] || [st ? st.state : 'onbekend', '--mut'];
-    return `<span class="chip"><i class="dot" style="background:var(${T[1]})"></i>${esc(T[0])}</span>` +
+    return (S.mapId ? `<span class="chip">${esc(this.mapName())}</span>` : '') + `<span class="chip"><i class="dot" style="background:var(${T[1]})"></i>${esc(T[0])}</span>` +
       (pend ? `<span class="chip"><i class="dot" style="background:var(--own)"></i>${pend} niet opgeslagen</span>` : '');
   }
   chips() { const c = this.shadowRoot?.getElementById('chips'); if (c) c.innerHTML = this.chipsHtml(); }
@@ -429,6 +442,8 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     S.saving = true; S.msg = null; this.paint();
     let done = 0;
     try {
+      const now = await this.call('get_map_zones', { types: ['vw'] });
+      if (String(now.map_id) !== String(S.mapId)) throw new Error('de robot gebruikt intussen een andere kaart. Er is niets opgeslagen.');
       // eerst verwijderen, dan wijzigen, dan toevoegen: zo verschuiven er geen nummers onderweg
       for (const z of todo.filter(q => q.del)) { await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId }); done++; }
       for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s) }); done++; }
@@ -441,6 +456,8 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const S = this.S, p = this.prev(); if (!p) return;
     S.saving = true; S.msg = null; this.paint();
     try {
+      const now = await this.call('get_map_zones', { types: ['vw'] });
+      if (String(now.map_id) !== String(S.mapId)) throw new Error('de robot gebruikt intussen een andere kaart.');
       for (const z of S.zones.filter(q => q.id != null && LAYERS[q.type].edit)) await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId });
       for (const z of p.zones) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points });
       localStorage.removeItem(this.prevKey());
