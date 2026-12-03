@@ -1,0 +1,454 @@
+// Robotkaart: no-go-zones van de Ecovacs-robot bekijken en op maat bewerken.
+// Stijl: /config/www/tb/STIJL.md (common.js levert kleuren, typografie en Base).
+// Nodig: de tijdelijke Ecovacs-integratie met de acties ecovacs.get_map_zones,
+// ecovacs.set_map_zone en ecovacs.delete_map_zone.
+import '/local/tb/common.js?v=4';
+
+const TB = window.__TB;
+const MM = 50;            // millimeters per eenheid in de kaart-SVG van de integratie
+const SEG = 16;           // hoekpunten van een ronde zone
+const ROBOT_R = 175;      // straal robot in mm, alleen als schaal op de kaart
+const GRID = 1000;        // rasterafstand in mm
+const SNAP = 10;          // slepen springt per 10 mm
+const MIN = 100;          // kleinste zijde of diameter in mm
+
+// Lagen. Alleen 'edit: true' is te bewerken; nieuwe lagen komen hier bij.
+const LAYERS = {
+  vw: { name: 'No-go-zone', plural: 'No-go-zones', edit: true },
+  mw: { name: 'Niet-dweilen-zone', plural: 'Niet-dweilen-zones', edit: false },
+  ct: { name: 'Tapijt', plural: 'Tapijten', edit: false },
+};
+
+const nl = (v, d = 1) => v.toLocaleString('nl-NL', { minimumFractionDigits: d, maximumFractionDigits: d });
+const parseNl = s => { const v = parseFloat(String(s).trim().replace(/\s/g, '').replace(',', '.')); return Number.isFinite(v) ? v : null; };
+const snap = v => Math.round(v / SNAP) * SNAP;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---- vormen -------------------------------------------------------------
+// Een zone is intern { shape:'rect', x1,y1,x2,y2 } | { shape:'circle', cx,cy,r } | { shape:'poly', pts }
+// in millimeters van de robotkaart (x naar rechts, y omhoog).
+export function shapeFromPoints(pts) {
+  if (pts.length === 4) {
+    const xs = [...new Set(pts.map(p => p[0]))], ys = [...new Set(pts.map(p => p[1]))];
+    if (xs.length === 2 && ys.length === 2) return { shape: 'rect', x1: Math.min(...xs), x2: Math.max(...xs), y1: Math.min(...ys), y2: Math.max(...ys) };
+  }
+  if (pts.length >= 8) {
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    const d = pts.map(p => Math.hypot(p[0] - cx, p[1] - cy)), avg = d.reduce((a, b) => a + b, 0) / d.length;
+    // de robot rekent in hele millimeters, dus een paar mm speling
+    if (avg > 0 && d.every(v => Math.abs(v - avg) <= Math.max(4, avg * 0.02)))
+      return { shape: 'circle', cx: Math.round(cx), cy: Math.round(cy), r: Math.round(avg * Math.cos(Math.PI / pts.length)) };
+  }
+  return { shape: 'poly', pts: pts.map(p => [p[0], p[1]]) };
+}
+export function pointsFromShape(s) {
+  if (s.shape === 'rect') return [[s.x1, s.y2], [s.x2, s.y2], [s.x2, s.y1], [s.x1, s.y1]].map(p => p.map(Math.round));
+  if (s.shape === 'circle') {
+    // omgeschreven veelhoek: de hele cirkel valt binnen de zone
+    const R = s.r / Math.cos(Math.PI / SEG);
+    return Array.from({ length: SEG }, (_, i) => { const a = Math.PI / 2 - i * 2 * Math.PI / SEG; return [Math.round(s.cx + R * Math.cos(a)), Math.round(s.cy + R * Math.sin(a))]; });
+  }
+  return s.pts.map(p => p.map(Math.round));
+}
+const samePts = (a, b) => a.length === b.length && a.every((p, i) => p[0] === b[i][0] && p[1] === b[i][1]);
+const bbox = s => {
+  if (s.shape === 'rect') return { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 };
+  if (s.shape === 'circle') return { x1: s.cx - s.r, y1: s.cy - s.r, x2: s.cx + s.r, y2: s.cy + s.r };
+  const xs = s.pts.map(p => p[0]), ys = s.pts.map(p => p[1]);
+  return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
+};
+function moveShape(s, dx, dy) {
+  if (s.shape === 'rect') return { ...s, x1: s.x1 + dx, x2: s.x2 + dx, y1: s.y1 + dy, y2: s.y2 + dy };
+  if (s.shape === 'circle') return { ...s, cx: s.cx + dx, cy: s.cy + dy };
+  return { ...s, pts: s.pts.map(p => [p[0] + dx, p[1] + dy]) };
+}
+
+// hoekpunten uit een SVG-pad (M m L l H h V v Z z), in SVG-eenheden
+export function pathPoints(d) {
+  const t = d.match(/[a-zA-Z]|-?\d*\.?\d+(?:e-?\d+)?/g) || [], out = [];
+  let i = 0, x = 0, y = 0, sx = 0, sy = 0, c = '';
+  const n = () => parseFloat(t[i++]);
+  while (i < t.length) {
+    if (/[a-zA-Z]/.test(t[i])) { c = t[i++]; if (c === 'z' || c === 'Z') { x = sx; y = sy; c = ''; } continue; }
+    if (c === 'M') { x = n(); y = n(); sx = x; sy = y; c = 'L'; }
+    else if (c === 'm') { x += n(); y += n(); sx = x; sy = y; c = 'l'; }
+    else if (c === 'L') { x = n(); y = n(); }
+    else if (c === 'l') { x += n(); y += n(); }
+    else if (c === 'H') x = n();
+    else if (c === 'h') x += n();
+    else if (c === 'V') y = n();
+    else if (c === 'v') y += n();
+    else { i++; continue; }
+    out.push([x, y]);
+  }
+  return out;
+}
+
+const CSS = `
+.wrap{--heat:#E5675F;--bad:#E5675F}
+.cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:20px;align-items:start}
+@media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:600px){h1{font-size:22px}}
+.side{display:flex;flex-direction:column;gap:20px;min-width:0}
+.map{width:100%;height:auto;max-height:76vh;touch-action:pan-y;user-select:none;-webkit-user-select:none;border-radius:8px}
+.map text{font-size:var(--fs);fill:var(--mut);font-variant-numeric:tabular-nums}
+.map .gridl{stroke:var(--ln);stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
+.map .carpet{fill:rgba(140,154,163,.16);stroke:var(--mut);stroke-width:1;stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.map .zone .shp{fill:rgba(229,103,95,.22);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
+.map .zone.sel .shp{fill:rgba(229,103,95,.34);stroke-width:3}
+.map .zone.del .shp{fill:none;stroke-dasharray:4 4;opacity:.6}
+.map .zone.ro .shp{cursor:default;fill:rgba(110,168,254,.16);stroke:var(--grid)}
+.map .zone text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;pointer-events:none;font-weight:600}
+.map .hit{fill:transparent;touch-action:none;cursor:nwse-resize}
+.map .hnd{fill:var(--bg);stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:none}
+.map .org{stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;fill:none}
+.map .orgdot{fill:var(--fg)}
+.map .dock{fill:var(--fg)}
+.map .bot{fill:none;stroke:var(--fg);stroke-width:1.5;stroke-dasharray:3 3;vector-effect:non-scaling-stroke}
+.map .corner{fill:var(--bg);stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:none}
+.map .cornerhit{fill:transparent;cursor:pointer}
+.map.pick{cursor:crosshair}
+.legend .o{width:10px;height:10px;border-radius:2px;display:inline-block;box-sizing:border-box}
+.read{min-height:20px}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+button{min-height:44px}
+button.on{color:var(--fg)}
+button.main{background:var(--grid);color:#0B1217;font-weight:600;width:100%}
+button.main:disabled,button:disabled{opacity:.45;cursor:default}
+button.wide{width:100%}
+.zl{display:flex;flex-direction:column;gap:4px}
+.zl button{display:flex;justify-content:space-between;align-items:center;gap:16px;text-align:left;width:100%;background:var(--chip);color:var(--fg);border:2px solid transparent}
+.zl button.cur{border-color:var(--fg)}
+.zl button .st{font-size:12px;color:var(--mut);white-space:nowrap}
+.zl button.gone .nm{text-decoration:line-through;color:var(--mut)}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.fld{display:flex;flex-direction:column;gap:4px;min-width:0}
+.fld span{font-size:13px;color:var(--mut)}
+.fld input{font:inherit;font-size:16px;min-height:44px;padding:8px 12px;border-radius:8px;border:1px solid var(--ln);background:transparent;color:var(--fg);width:100%;box-sizing:border-box;font-variant-numeric:tabular-nums}
+.fld input:focus-visible{outline:2px solid var(--grid)}
+.fld input.bad{border-color:var(--bad)}
+.msg{font-size:14px;line-height:1.4}
+.msg.err{color:var(--bad)}
+.msg.ok{color:var(--bat)}
+.grp{display:flex;flex-direction:column;gap:16px;margin-top:4px}
+`;
+
+class RobotKaartCard extends TB.Base {
+  setConfig(c) {
+    if (!c || !c.entity) throw new Error('Geef entity op (de vacuum-entiteit van de robot)');
+    this._c = { map: c.entity.replace(/^vacuum\./, 'image.') + '_map', ...c };
+    this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0 };
+  }
+  // Base hertekent elke 10 s; hier niet, want dat breekt slepen en typen af
+  set hass(h) { this._h = h; if (!this._started) { this._started = true; this._draw(); this.load(); } else this.chips(); }
+  // alleen bij een andere breedte opnieuw tekenen: de hoogte verandert al als het toetsenbord opent
+  connectedCallback() { this._ro = new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w === this._w) return; this._w = w; if (!this._drag && this.shadowRoot && this._started) this._draw(); }); this._ro.observe(this); }
+  disconnectedCallback() { this._ro?.disconnect(); if (this.S?.mapUrl) URL.revokeObjectURL(this.S.mapUrl); }
+  getCardSize() { return 12; }
+
+  // ---- gegevens ---------------------------------------------------------
+  async call(service, data) {
+    const r = await this._h.connection.sendMessagePromise({ type: 'call_service', domain: 'ecovacs', service, service_data: data || {}, target: { entity_id: this._c.entity }, return_response: true });
+    return r.response[this._c.entity];
+  }
+  async load(keepMsg) {
+    const S = this.S;
+    S.loading = true; S.err = null; if (!keepMsg) S.msg = null; this._draw();
+    try {
+      const [data] = await Promise.all([this.call('get_map_zones', { types: Object.keys(LAYERS) }), S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
+      S.mapId = data.map_id;
+      S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
+      S.robot = data.robot;
+      S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => ({ key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points), orig: z.points.map(p => [p[0], p[1]]), del: false }));
+      if (!S.zones.some(z => z.key === S.sel)) S.sel = null;
+      if (!S.origin) this.defaultOrigin();
+    } catch (e) { S.err = 'Kaartgegevens ophalen lukt niet: ' + (e.message || e.code || e); }
+    S.loading = false; this._draw();
+  }
+  async loadMap() {
+    const S = this.S, st = this._h.states[this._c.map];
+    if (!st || !st.attributes.entity_picture) throw new Error('kaartbeeld ' + this._c.map + ' niet gevonden');
+    const txt = await (await fetch(st.attributes.entity_picture)).text();
+    const doc = new DOMParser().parseFromString(txt, 'image/svg+xml'), svg = doc.documentElement;
+    const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+    if (vb.length !== 4 || vb.some(isNaN)) throw new Error('kaartbeeld heeft geen bruikbare maat');
+    // hoekpunten van de muren, om het nulpunt op te laten klikken
+    const seen = new Set(); S.corners = [];
+    svg.querySelectorAll('g.o path').forEach(p => pathPoints(p.getAttribute('d') || '').forEach(([x, y]) => {
+      const k = Math.round(x) + ',' + Math.round(y); if (seen.has(k)) return; seen.add(k); S.corners.push([Math.round(x * MM), Math.round(-y * MM)]); }));
+    // de kaart tekent zones, spoor en robot zelf ook; die komen hier uit de eigen lagen
+    svg.querySelectorAll('g.w, path[transform^="scale(0.2"], use').forEach(n => n.remove());
+    // ruimte links en onder voor de maatlabels
+    const pad = 4, lab = 16; S.vb = { x: vb[0] - lab, y: vb[1] - pad, w: vb[2] + lab + pad, h: vb[3] + pad + lab * 0.6 }; S.img = { x: vb[0], y: vb[1], w: vb[2], h: vb[3] };
+    S.mapUrl = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
+  }
+  async loadPrefs() {
+    try { const r = await this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }); const o = r?.value?.[this._c.entity]; if (o && Number.isFinite(o.x) && Number.isFinite(o.y)) this.S.origin = o; }
+    catch (e) { /* geen voorkeur opgeslagen */ }
+  }
+  savePrefs() {
+    this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }).catch(() => null).then(r =>
+      this._h.connection.sendMessagePromise({ type: 'frontend/set_user_data', key: 'robotkaart', value: { ...(r?.value || {}), [this._c.entity]: this.S.origin } })).catch(() => null);
+  }
+  defaultOrigin() {
+    // hoek linksonder van de plattegrond: daar meet je vanaf twee muren
+    const c = this.S.corners; if (!c.length) { this.S.origin = { x: 0, y: 0, dx: 1, dy: 1 }; return; }
+    const minX = Math.min(...c.map(p => p[0])), minY = Math.min(...c.map(p => p[1]));
+    const best = c.reduce((a, p) => Math.hypot(p[0] - minX, p[1] - minY) < Math.hypot(a[0] - minX, a[1] - minY) ? p : a);
+    this.S.origin = { x: best[0], y: best[1], dx: 1, dy: 1 };
+  }
+
+  // ---- omrekenen --------------------------------------------------------
+  u(x, y) { const o = this.S.origin; return [o.dx * (x - o.x) / 10, o.dy * (y - o.y) / 10]; }          // robot-mm -> cm vanaf nulpunt
+  r(ux, uy) { const o = this.S.origin; return [o.x + o.dx * ux * 10, o.y + o.dy * uy * 10]; }          // cm vanaf nulpunt -> robot-mm
+  fields(z) {
+    const s = z.s, o = this.S.origin, b = bbox(s);
+    if (s.shape === 'circle') { const [x, y] = this.u(s.cx, s.cy); return { x, y, d: s.r / 5 }; }
+    const [ax, ay] = this.u(o.dx > 0 ? b.x1 : b.x2, o.dy > 0 ? b.y1 : b.y2);
+    return { x: ax, y: ay, w: (b.x2 - b.x1) / 10, h: (b.y2 - b.y1) / 10 };
+  }
+  setField(z, f, v) {
+    const s = z.s, o = this.S.origin, cur = this.fields(z);
+    if (s.shape === 'circle') {
+      if (f === 'd') { if (v * 10 < MIN) return 'Diameter is minstens ' + MIN / 10 + ' cm.'; s.r = Math.round(v * 5); }
+      else { const [x, y] = this.r(f === 'x' ? v : cur.x, f === 'y' ? v : cur.y); s.cx = Math.round(x); s.cy = Math.round(y); }
+      return null;
+    }
+    if ((f === 'w' || f === 'h') && v * 10 < MIN) return (f === 'w' ? 'Breedte' : 'Diepte') + ' is minstens ' + MIN / 10 + ' cm.';
+    const n = { ...cur, [f]: v }, [px, py] = this.r(n.x, n.y), w = n.w * 10, h = n.h * 10;
+    const x1 = o.dx > 0 ? px : px - w, y1 = o.dy > 0 ? py : py - h;
+    if (s.shape === 'rect') Object.assign(s, { x1: Math.round(x1), x2: Math.round(x1 + w), y1: Math.round(y1), y2: Math.round(y1 + h) });
+    else { const b = bbox(s); z.s = moveShape(s, Math.round(x1 - b.x1), Math.round(y1 - b.y1)); }
+    return null;
+  }
+  changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || !samePts(pointsFromShape(z.s), z.orig); }
+  pending() { return this.S.zones.filter(z => this.changed(z)); }
+  label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : 'Nieuwe zone ' + z.n; }
+  size(z) { const s = z.s, b = bbox(s); return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
+
+  // ---- tekenen ----------------------------------------------------------
+  svgShape(s, cls, extra = '') {
+    if (s.shape === 'rect') return `<rect class="${cls}" x="${s.x1 / MM}" y="${-s.y2 / MM}" width="${(s.x2 - s.x1) / MM}" height="${(s.y2 - s.y1) / MM}" ${extra}/>`;
+    if (s.shape === 'circle') return `<circle class="${cls}" cx="${s.cx / MM}" cy="${-s.cy / MM}" r="${s.r / MM}" ${extra}/>`;
+    return `<polygon class="${cls}" points="${s.pts.map(p => p[0] / MM + ',' + -p[1] / MM).join(' ')}" ${extra}/>`;
+  }
+  handles(z) {
+    const s = z.s, b = bbox(s);
+    if (s.shape === 'rect') return [['nw', b.x1, b.y2], ['ne', b.x2, b.y2], ['se', b.x2, b.y1], ['sw', b.x1, b.y1]];
+    if (s.shape === 'circle') return [['r', s.cx + s.r, s.cy]];
+    return [];
+  }
+  dyn() {
+    // alles wat tijdens slepen verandert
+    const S = this.S, upp = this._upp || 0.3, o = S.origin, out = [];
+    for (const z of S.zones) {
+      const L = LAYERS[z.type], b = bbox(z.s), sel = z.key === S.sel;
+      if (!L.edit) { if (z.type === 'ct') out.unshift(this.svgShape(z.s, 'carpet')); else out.push(`<g class="zone ro">${this.svgShape(z.s, 'shp')}</g>`); continue; }
+      out.push(`<g class="zone${sel ? ' sel' : ''}${z.del ? ' del' : ''}" data-zone="${z.key}">${this.svgShape(z.s, 'shp')}` +
+        ((b.x2 - b.x1) / MM > 18 * upp && (b.y2 - b.y1) / MM > 18 * upp ? `<text x="${(b.x1 + b.x2) / 2 / MM}" y="${-(b.y1 + b.y2) / 2 / MM}">${z.id != null ? z.id : 'nieuw'}</text>` : '') + `</g>`);
+    }
+    const z = S.zones.find(q => q.key === S.sel);
+    if (z && !z.del && !S.pick) for (const [h, x, y] of this.handles(z))
+      out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
+    if (o) { const a = 14 * upp, x = o.x / MM, y = -o.y / MM;
+      out.push(`<path class="org" d="M${x} ${y}h${o.dx * a * 2}M${x} ${y}v${-o.dy * a * 2}"/><circle class="orgdot" cx="${x}" cy="${y}" r="${4 * upp}"/>`); }
+    if (S.pick) for (const [x, y] of S.corners)
+      out.push(`<circle class="cornerhit" data-corner="${x},${y}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="corner" cx="${x / MM}" cy="${-y / MM}" r="${5 * upp}"/>`);
+    return out.join('');
+  }
+  grid() {
+    const S = this.S, v = S.vb, o = S.origin, upp = this._upp || 0.3; if (!o) return '';
+    let lines = '', labels = '';
+    const i = S.img, step = GRID / MM / upp < 34 ? 2 : 1;   // op een smal scherm om de andere lijn een getal
+    for (let k = Math.ceil((i.x * MM - o.x) / GRID); o.x + k * GRID <= (i.x + i.w) * MM; k++) { const x = (o.x + k * GRID) / MM; lines += `M${x} ${i.y}v${i.h}`;
+      if (k % step === 0) labels += `<text x="${x}" y="${i.y + i.h + 14 * upp}" text-anchor="middle">${o.dx * k * GRID / 10}</text>`; }
+    for (let k = Math.ceil((-(i.y + i.h) * MM - o.y) / GRID); o.y + k * GRID <= -i.y * MM; k++) { const y = -(o.y + k * GRID) / MM; lines += `M${i.x} ${y}h${i.w}`;
+      if (k % step === 0) labels += `<text x="${i.x - 5 * upp}" y="${y}" text-anchor="end" dominant-baseline="central">${o.dy * k * GRID / 10}</text>`; }
+    return `<path class="gridl" d="${lines}"/>${labels}`;
+  }
+  render(h) {
+    const S = this.S, st = h.states[this._c.entity], name = st?.attributes?.friendly_name || this._c.entity;
+    const head = `<div class="head"><div><span class="eyebrow">Robotstofzuiger ${esc(name)}</span><h1>Kaart bewerken</h1></div><div class="chips" id="chips">${this.chipsHtml()}</div></div>`;
+    if (S.err) return `<style>${CSS}</style>${head}<div class="card"><div class="msg err">⚠ ${esc(S.err)}</div><div class="btns"><button class="on" data-a="reload">Opnieuw proberen</button></div></div>`;
+    if (!S.vb) return `<style>${CSS}</style>${head}<div class="card"><div class="sub">Kaart laden…</div></div>`;
+    const v = S.vb, i = S.img, upp = this._upp || 0.3;
+    const map = `<div class="card"><div class="head"><span class="lbl">Plattegrond (cm vanaf nulpunt)</span><div class="legend">
+<span><i class="o" style="background:rgba(229,103,95,.3);border:2px solid var(--bad)"></i>no-go</span>
+<span><i class="o" style="background:rgba(140,154,163,.2);border:1px dashed var(--mut)"></i>tapijt</span>
+<span><i class="o" style="background:var(--fg)"></i>laadstation</span>
+<span><i class="o" style="border:1.5px dashed var(--fg);border-radius:50%"></i>robot</span>
+<span>✛ nulpunt</span></div></div>
+<svg class="map${S.pick ? ' pick' : ''}" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" style="--fs:${11 * upp}px" role="img" aria-label="Plattegrond met zones">
+<image href="${S.mapUrl}" x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}"/>
+<g id="grid">${this.grid()}</g>
+${S.dock ? `<rect class="dock" x="${S.dock.x / MM - 4 * upp}" y="${-S.dock.y / MM - 4 * upp}" width="${8 * upp}" height="${8 * upp}" rx="${1.5 * upp}"/>` : ''}
+${S.robot ? `<circle class="bot" cx="${S.robot.x / MM}" cy="${-S.robot.y / MM}" r="${ROBOT_R / MM}"/>` : ''}
+<g id="dyn">${this.dyn()}</g></svg>
+<div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : 'Sleep een zone of een hoekpunt, of vul de maten in.'}</div></div>`;
+    return `<style>${CSS}</style>${head}<div class="cols">${map}<div class="side" id="side">${this.side()}</div></div>`;
+  }
+  side() {
+    const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), ed = S.zones.filter(q => LAYERS[q.type].edit), pend = this.pending().length, busy = S.loading || S.saving;
+    const rows = ed.map(q => { const c = this.changed(q); return `<button class="${q.key === S.sel ? 'cur' : ''}${q.del ? ' gone' : ''}" data-sel="${q.key}" title="Selecteer deze zone"><span class="nm">${esc(this.label(q))}</span><span class="st num">${q.del ? 'wordt verwijderd' : (c ? (q.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + this.size(q)}</span></button>`; }).join('');
+    let form = '';
+    if (z && !z.del) { const f = this.fields(z), c = z.s.shape === 'circle';
+      const fld = (k, lab, val) => `<label class="fld"><span>${lab}</span><input data-f="${k}" inputmode="decimal" autocomplete="off" value="${nl(val)}"></label>`;
+      form = `<div class="grp"><span class="lbl">${esc(this.label(z))} (cm)</span><div class="form">${c
+        ? fld('x', 'Midden X', f.x) + fld('y', 'Midden Y', f.y) + fld('d', 'Diameter', f.d)
+        : fld('x', 'X tot de zone', f.x) + fld('y', 'Y tot de zone', f.y) + fld('w', 'Breedte (langs X)', f.w) + fld('h', 'Diepte (langs Y)', f.h)}</div>
+<div class="msg err" id="ferr" hidden></div>${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet.</div>' : ''}
+<div class="btns"><button class="on" data-a="del">Zone verwijderen</button></div></div>`;
+    } else if (z) form = `<div class="grp"><span class="lbl">${esc(this.label(z))}</span><div class="sub">Deze zone wordt bij opslaan verwijderd.</div><div class="btns"><button class="on" data-a="undel">Toch houden</button></div></div>`;
+    const prev = this.prev();
+    return `<div class="card"><span class="lbl">${LAYERS.vw.plural}</span>
+<div class="zl">${rows || '<div class="sub">Nog geen zones.</div>'}</div>
+<div class="btns"><button class="on" data-a="addrect" ${busy ? 'disabled' : ''}>+ Rechthoek</button><button class="on" data-a="addcircle" ${busy ? 'disabled' : ''}>+ Rond</button></div>
+${form}</div>
+<div class="card"><span class="lbl">Nulpunt</span>
+<div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
+<div class="btns"><button class="on" data-a="pick">${S.pick ? 'Kiezen annuleren' : 'Nulpunt kiezen op kaart'}</button><button class="on" data-a="flipx">X omkeren</button><button class="on" data-a="flipy">Y omkeren</button></div></div>
+<div class="card"><span class="lbl">Naar de robot</span>
+${S.msg ? `<div class="msg ${S.msg.ok ? 'ok' : 'err'}">${S.msg.ok ? '✓' : '⚠'} ${esc(S.msg.t)}</div>` : ''}
+<div class="sub">${pend ? pend + (pend === 1 ? ' wijziging staat' : ' wijzigingen staan') + ' klaar. De robot verandert pas bij opslaan.' : 'Geen wijzigingen. De kaart toont wat de robot nu heeft.'}</div>
+<div class="btns"><button class="on wide" data-a="reload" ${busy ? 'disabled' : ''}>${pend ? 'Wijzigingen weggooien' : 'Opnieuw ophalen'}</button>
+${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' : ''}>${S.sure ? 'Zeker? Tik nogmaals' : 'Stand van ' + new Date(prev.t).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }) + ' terugzetten'}</button>` : ''}</div>
+<button class="main" data-a="save" ${busy || !pend ? 'disabled' : ''}>${S.saving ? 'Opslaan…' : 'Opslaan naar robot'}</button></div>`;
+  }
+  chipsHtml() {
+    const S = this.S, st = this._h?.states[this._c.entity], pend = this.S.zones ? this.pending().length : 0;
+    const T = { docked: ['op laadstation', '--bat'], cleaning: ['maakt schoon', '--grid'], returning: ['rijdt terug', '--grid'], paused: ['gepauzeerd', '--own'], idle: ['staat stil', '--mut'], error: ['storing', '--bad'] }[st?.state] || [st ? st.state : 'onbekend', '--mut'];
+    return `<span class="chip"><i class="dot" style="background:var(${T[1]})"></i>${esc(T[0])}</span>` +
+      (pend ? `<span class="chip"><i class="dot" style="background:var(--own)"></i>${pend} niet opgeslagen</span>` : '');
+  }
+  chips() { const c = this.shadowRoot?.getElementById('chips'); if (c) c.innerHTML = this.chipsHtml(); }
+  paint(skipSide) {
+    const R = this.shadowRoot; if (!R) return;
+    const d = R.getElementById('dyn'); if (d) d.innerHTML = this.dyn();
+    if (!skipSide) { const s = R.getElementById('side'); if (s) { s.innerHTML = this.side(); this.bindSide(); } }
+    this.chips();
+  }
+
+  // ---- bediening --------------------------------------------------------
+  pt(ev) { const svg = this.shadowRoot.querySelector('svg.map'), m = svg.getScreenCTM().inverse(); const x = ev.clientX * m.a + ev.clientY * m.c + m.e, y = ev.clientX * m.b + ev.clientY * m.d + m.f; return [x * MM, -y * MM]; }
+  bind() {
+    const R = this.shadowRoot, svg = R.querySelector('svg.map');
+    R.querySelectorAll('.wrap > .card [data-a]').forEach(b => { b.onclick = () => this.act(b.dataset.a); });
+    if (!svg) return;
+    const ctm = svg.getScreenCTM(), upp = ctm && ctm.a ? 1 / ctm.a : 0.3;
+    // maten van grepen en tekst hangen af van de schaal op het scherm: één keer opnieuw tekenen als die anders is
+    if (!this._upp || Math.abs(upp - this._upp) > 0.002) { this._upp = upp; this._draw(); return; }
+    svg.onpointerdown = ev => this.down(ev);
+    svg.onpointermove = ev => this.move(ev);
+    svg.onpointerup = svg.onpointercancel = ev => this.up(ev);
+    svg.onpointerleave = () => { if (!this._drag) this.read(); };
+    this.bindSide();
+  }
+  bindSide() {
+    const R = this.shadowRoot;
+    R.querySelectorAll('#side [data-a]').forEach(b => { b.onclick = () => this.act(b.dataset.a); });
+    R.querySelectorAll('#side [data-sel]').forEach(b => { b.onclick = () => { this.S.sel = b.dataset.sel; this.paint(); }; });
+    R.querySelectorAll('#side input[data-f]').forEach(inp => {
+      const go = () => { const z = this.S.zones.find(q => q.key === this.S.sel), v = parseNl(inp.value), err = R.getElementById('ferr'); if (!z) return;
+        const m = v == null ? 'Vul een getal in, bijvoorbeeld 120,5.' : this.setField(z, inp.dataset.f, v);
+        inp.classList.toggle('bad', !!m); if (err) { err.hidden = !m; err.textContent = m ? '⚠ ' + m : ''; }
+        if (m) return; this.S.msg = null; this.paint(true); this.syncForm(inp); this.syncList(); };
+      inp.onchange = go; inp.onkeydown = ev => { if (ev.key === 'Enter') { go(); inp.select(); } };
+      inp.onfocus = () => inp.select();
+    });
+  }
+  syncForm(skip) {
+    const z = this.S.zones.find(q => q.key === this.S.sel); if (!z || z.del) return; const f = this.fields(z);
+    this.shadowRoot.querySelectorAll('#side input[data-f]').forEach(i => { if (i !== skip || this.shadowRoot.activeElement !== i) { i.value = nl(f[i.dataset.f]); i.classList.remove('bad'); } else i.value = nl(f[i.dataset.f]); });
+  }
+  syncList() {
+    this.shadowRoot.querySelectorAll('#side [data-sel]').forEach(b => { const q = this.S.zones.find(z => z.key === b.dataset.sel); if (!q) return; const c = this.changed(q);
+      b.querySelector('.st').textContent = q.del ? 'wordt verwijderd' : (c ? (q.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + this.size(q); });
+    const s = this.shadowRoot.querySelector('#side button.main'), p = this.pending().length; if (s) s.disabled = !p || this.S.loading || this.S.saving;
+    this.chips();
+  }
+  read(ev) {
+    const el = this.shadowRoot.getElementById('read'); if (!el) return;
+    if (!ev || this.S.pick) { el.textContent = this.S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : 'Sleep een zone of een hoekpunt, of vul de maten in.'; return; }
+    const [x, y] = this.pt(ev), [ux, uy] = this.u(x, y); el.textContent = 'Aanwijzer: X ' + nl(ux, 0) + ' · Y ' + nl(uy, 0) + ' cm';
+  }
+  down(ev) {
+    const S = this.S, t = ev.target, [x, y] = this.pt(ev);
+    if (S.pick) {
+      const c = t.closest?.('[data-corner]'), p = c ? c.dataset.corner.split(',').map(Number) : [snap(x), snap(y)];
+      const cx = (S.vb.x + S.vb.w / 2) * MM, cy = -(S.vb.y + S.vb.h / 2) * MM;
+      S.origin = { x: p[0], y: p[1], dx: cx >= p[0] ? 1 : -1, dy: cy >= p[1] ? 1 : -1 }; S.pick = false; this.savePrefs(); this._draw(); return;
+    }
+    const h = t.closest?.('[data-h]'), g = t.closest?.('[data-zone]');
+    if (!h && !g) { if (S.sel) { S.sel = null; this.paint(); } return; }
+    const key = h ? S.sel : g.dataset.zone, z = S.zones.find(q => q.key === key); if (!z) return;
+    if (S.sel !== key) { S.sel = key; this.paint(); }
+    if (z.del || S.loading || S.saving) return;
+    ev.preventDefault();
+    this._drag = { z, h: h ? h.dataset.h : null, x0: x, y0: y, s0: JSON.parse(JSON.stringify(z.s)), moved: false };
+    this.shadowRoot.querySelector('svg.map').setPointerCapture(ev.pointerId);
+  }
+  move(ev) {
+    const D = this._drag; if (!D) { if (ev.pointerType === 'mouse') this.read(ev); return; }
+    const [x, y] = this.pt(ev), dx = snap(x - D.x0), dy = snap(y - D.y0), s0 = D.s0;
+    if (!D.moved && Math.hypot(x - D.x0, y - D.y0) < 3 * (this._upp || 0.3) * MM) return;
+    D.moved = true;
+    if (!D.h) D.z.s = moveShape(s0, dx, dy);
+    else if (D.h === 'r') D.z.s = { ...s0, r: Math.max(MIN / 2, snap(Math.hypot(x - s0.cx, y - s0.cy))) };
+    else {
+      let { x1, x2, y1, y2 } = s0;
+      if (D.h.includes('w')) x1 = Math.min(snap(s0.x1 + (x - D.x0)), x2 - MIN); else x2 = Math.max(snap(s0.x2 + (x - D.x0)), x1 + MIN);
+      if (D.h.includes('s')) y1 = Math.min(snap(s0.y1 + (y - D.y0)), y2 - MIN); else y2 = Math.max(snap(s0.y2 + (y - D.y0)), y1 + MIN);
+      D.z.s = { shape: 'rect', x1, x2, y1, y2 };
+    }
+    this.paint(true); this.syncForm(); this.syncList();
+  }
+  up(ev) { if (!this._drag) return; const m = this._drag.moved; this._drag = null; try { this.shadowRoot.querySelector('svg.map').releasePointerCapture(ev.pointerId); } catch (e) { /* al losgelaten */ } if (m) { this.S.msg = null; this.paint(); } }
+  act(a) {
+    const S = this.S, z = S.zones.find(q => q.key === S.sel);
+    if (a !== 'restore') S.sure = false;
+    if (a === 'reload') { S.sel = null; S.pick = false; this.load(); return; }
+    if (a === 'pick') { S.pick = !S.pick; this._draw(); return; }
+    if (a === 'flipx' || a === 'flipy') { S.origin = { ...S.origin, [a === 'flipx' ? 'dx' : 'dy']: -S.origin[a === 'flipx' ? 'dx' : 'dy'] }; this.savePrefs(); this._draw(); return; }
+    if (a === 'addrect' || a === 'addcircle') {
+      // midden in beeld, een halve meter groot
+      const cx = snap((S.vb.x + S.vb.w / 2) * MM), cy = snap(-(S.vb.y + S.vb.h / 2) * MM), n = ++S.n;
+      S.zones.push({ key: 'n' + n, n, id: null, type: 'vw', orig: [], del: false, s: a === 'addrect' ? { shape: 'rect', x1: cx - 250, x2: cx + 250, y1: cy - 250, y2: cy + 250 } : { shape: 'circle', cx, cy, r: 250 } });
+      S.sel = 'n' + n; S.msg = null; this.paint(); return;
+    }
+    if (a === 'del' && z) { if (z.id == null) { S.zones = S.zones.filter(q => q !== z); S.sel = null; } else z.del = true; S.msg = null; this.paint(); return; }
+    if (a === 'undel' && z) { z.del = false; this.paint(); return; }
+    if (a === 'save') return this.save();
+    if (a === 'restore') { if (!S.sure) { S.sure = true; this.paint(); clearTimeout(this._sureT); this._sureT = setTimeout(() => { S.sure = false; this.paint(); }, 5000); return; } S.sure = false; return this.restore(); }
+  }
+  prevKey() { return 'robotkaart-vorige-' + this._c.entity + '-' + this.S.mapId; }
+  prev() { try { const p = JSON.parse(localStorage.getItem(this.prevKey())); return p && Array.isArray(p.zones) ? p : null; } catch (e) { return null; } }
+  async save() {
+    const S = this.S, todo = this.pending(); if (!todo.length || S.saving) return;
+    // bewaar wat de robot nu heeft, zodat één stap terug kan
+    try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).map(z => ({ type: z.type, points: z.orig })) })); } catch (e) { /* geen opslag */ }
+    S.saving = true; S.msg = null; this.paint();
+    let done = 0;
+    try {
+      // eerst verwijderen, dan wijzigen, dan toevoegen: zo verschuiven er geen nummers onderweg
+      for (const z of todo.filter(q => q.del)) { await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId }); done++; }
+      for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s) }); done++; }
+      for (const z of todo.filter(q => !q.del && q.id == null)) { await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s) }); done++; }
+      S.msg = { ok: true, t: done === 1 ? '1 wijziging opgeslagen op de robot.' : done + ' wijzigingen opgeslagen op de robot.' };
+    } catch (e) { S.msg = { ok: false, t: 'Opslaan is na ' + done + ' van ' + todo.length + ' gestopt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
+    S.saving = false; S.sel = null; await this.load(true);
+  }
+  async restore() {
+    const S = this.S, p = this.prev(); if (!p) return;
+    S.saving = true; S.msg = null; this.paint();
+    try {
+      for (const z of S.zones.filter(q => q.id != null && LAYERS[q.type].edit)) await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId });
+      for (const z of p.zones) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points });
+      localStorage.removeItem(this.prevKey());
+      S.msg = { ok: true, t: 'Vorige stand teruggezet (' + p.zones.length + ' zones).' };
+    } catch (e) { S.msg = { ok: false, t: 'Terugzetten is mislukt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
+    S.saving = false; S.sel = null; await this.load(true);
+  }
+}
+if (!customElements.get('robot-kaart-card')) customElements.define('robot-kaart-card', RobotKaartCard);
+window.customCards = window.customCards || [];
+if (!window.customCards.some(c => c.type === 'robot-kaart-card')) window.customCards.push({ type: 'robot-kaart-card', name: 'Robotkaart', description: 'No-go-zones van de Ecovacs-robot op maat bewerken' });

@@ -1,7 +1,11 @@
 """Support for Ecovacs Deebot vacuums."""
 
+import logging
+from pathlib import Path
+
 from sucks import VacBot
 
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.const import CONF_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
@@ -31,6 +35,18 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the component."""
     async_setup_services(hass)
+    # TEMPORARY, not in the built-in integration: serve the map editor card
+    # (www/robotkaart.js) at /ecovacs_tijdelijk/robotkaart.js
+    try:
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    "/ecovacs_tijdelijk", str(Path(__file__).parent / "www"), False
+                )
+            ]
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("Could not serve the map editor card")
     return True
 
 

@@ -22,6 +22,20 @@ Daarnaast vier extra acties voor het bewerken van de kaart:
 
 Het protocol (`getMapSet_V2` / `setMapSet_V2`) is afgekeken van de Ecovacs-app; zie `custom_components/ecovacs/_map_editor.py`.
 
+## Dashboardkaart: no-go-zones op maat
+
+De integratie levert een dashboardkaart mee (`custom_components/ecovacs/www/robotkaart.js`), bereikbaar op `/ecovacs_tijdelijk/robotkaart.js`. Daarmee versleep je no-go-zones op de plattegrond of vul je positie en afmeting in centimeters in, gemeten vanaf een zelf gekozen nulpunt. Rechthoekig en rond (rond wordt een veelhoek van 16 punten). De robot verandert pas bij "Opslaan naar robot".
+
+De kaart gebruikt de huisstijl van deze installatie en laadt daarvoor `/local/tb/common.js?v=4`; zonder dat bestand werkt hij niet.
+
+1. Dashboardbron toevoegen: `/ecovacs_tijdelijk/robotkaart.js?v=1`, type JavaScript-module.
+2. Kaart toevoegen:
+
+```yaml
+type: custom:robot-kaart-card
+entity: vacuum.beerbot
+```
+
 ## Wat er afwijkt van de ingebouwde integratie
 
 Basis is de map `homeassistant/components/ecovacs` van Home Assistant 2026.12.0. Wijzigingen:
@@ -30,6 +44,7 @@ Basis is de map `homeassistant/components/ecovacs` van Home Assistant 2026.12.0.
 - `_hw_t90s_pro_omni.py`, `_extra_hardware.py`: apparaatdefinitie uit PR #2012, bij het opstarten geregistreerd voor klasse `298z64`. Wordt overgeslagen zodra deebot-client de klasse zelf kent.
 - `config_flow.py`, `controller.py`: gebruiken de module hierboven en geven het wachtwoord door (self-hosted blijft de oude md5-login gebruiken).
 - `_map_editor.py`, `services.py`, `services.yaml`, `vacuum.py`: de vier extra acties.
+- `__init__.py`, `www/robotkaart.js`: de dashboardkaart en het pad waarop die wordt aangeboden.
 - `manifest.json`: eigen naam en versie; vereist nog steeds deebot-client 18.7.0.
 - `translations/en.json`: gegenereerd uit `strings.json`. De schermen zijn daardoor Engels.
 
