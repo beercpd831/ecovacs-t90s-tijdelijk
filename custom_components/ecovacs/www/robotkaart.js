@@ -37,6 +37,9 @@ const parseRooms = zones => zones.filter(z => z.type === 'ar' && Array.isArray(z
 // de tekening-overlay blijft in deze browser: afbeelding in IndexedDB, plaatsing in localStorage
 const idb = () => new Promise((res, rej) => { const q = indexedDB.open('robotkaart', 1); q.onupgradeneeded = () => q.result.createObjectStore('overlay'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
 const idbDo = async (mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('overlay', mode), q = fn(tx.objectStore('overlay')); tx.oncomplete = () => { db.close(); res(q.result); }; tx.onerror = () => { db.close(); rej(tx.error); }; }); };
+// inklapbare blokken: wat open staat blijft open, ook na opnieuw laden
+const openState = () => { try { return JSON.parse(localStorage.getItem('robotkaart-open')) || {}; } catch (e) { return {}; } };
+const fold = (S, key, title, body) => `<details class="card" data-d="${key}" ${S.open[key] ? 'open' : ''}><summary title="${title} tonen of verbergen"><span class="lbl">${title}</span></summary>${body}</details>`;
 const cloneRooms = rooms => rooms.map(r => ({ key: r.key, points: r.points.map(q => [q[0], q[1], q[2]]) }));
 const CAL = ['Tik op de tekening een hoek aan, bijvoorbeeld linksonder.', 'Tik nu op de kaart waar die hoek hoort.', 'Sleep de tekening groter of kleiner, bijvoorbeeld aan de hoek rechtsboven, tot hij past. Het eerste punt blijft liggen en de verhouding blijft gelijk.'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -113,31 +116,44 @@ export function pathPoints(d) {
 
 const CSS = `
 .wrap{--heat:#E5675F;--bad:#E5675F}
-.cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:20px;align-items:start}
+/* Uitzondering op 'alleen tokens' (vastgelegd in STIJL.md): het kaartbeeld is in elk thema licht,
+   dus lijnen op de kaart hebben een vaste donkere inkt en een vaste keuzekleur nodig. */
+.map{--kaart-inkt:#4a5058;--kaart-keuze:#0B57D0}
+details.card>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;list-style:none}
+details.card>summary::after{content:'▾';margin-left:auto;color:var(--mut)}
+details.card[open]>summary::after{content:'▴'}
+details.card>summary::-webkit-details-marker{display:none}
+details.card[open]>summary{margin-bottom:8px}
+details.card>summary .lbl{margin:0}
+details.card:not([open]){padding-top:8px;padding-bottom:8px}
+details.card[open]{padding-top:8px}
+.legend i.l{display:inline-block;width:16px;height:0;border-top:3px solid var(--mut);vertical-align:middle;margin-right:4px}
+.legend i.l.d{border-top:2px dotted var(--mut)}
+.cols{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:16px;align-items:start}
 @media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:600px){h1{font-size:22px}}
-.side{display:flex;flex-direction:column;gap:20px;min-width:0}
+.side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .map{width:100%;height:auto;max-height:76vh;touch-action:pan-y;user-select:none;-webkit-user-select:none;border-radius:8px}
 .map text{font-size:var(--fs);fill:var(--mut);font-variant-numeric:tabular-nums}
-.map text.room{fill:#16202a;fill-opacity:.62;font-size:calc(var(--fs) * 1.2);font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+.map text.room{fill:var(--kaart-inkt);fill-opacity:.62;font-size:calc(var(--fs) * 1.2);font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
 .map .gridl{stroke:#000;stroke-opacity:.13;stroke-width:1;vector-effect:non-scaling-stroke;fill:none}
-.map .zone.t-ct .shp{fill:rgba(60,72,82,.14);stroke:#3C4852;stroke-width:1.5;stroke-dasharray:3 3}
+.map .zone.t-ct .shp{fill:color-mix(in srgb,var(--kaart-inkt) 14%,transparent);stroke:var(--kaart-inkt);stroke-width:1.5;stroke-dasharray:3 3}
 .map .zone.t-ct.noacc .shp{stroke:var(--bad)}
-.map .zone.t-ct.sel .shp{fill:rgba(60,72,82,.26);stroke-width:3;stroke-dasharray:none}
-.map .zone .shp{fill:rgba(229,103,95,.22);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
-.map .zone.sel .shp{fill:rgba(229,103,95,.34);stroke-width:3}
+.map .zone.t-ct.sel .shp{fill:color-mix(in srgb,var(--kaart-inkt) 26%,transparent);stroke-width:3;stroke-dasharray:none}
+.map .zone .shp{fill:color-mix(in srgb,var(--bad) 22%,transparent);stroke:var(--bad);stroke-width:2;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
+.map .zone.sel .shp{fill:color-mix(in srgb,var(--bad) 34%,transparent);stroke-width:3}
 .map .zone line.shp{stroke-width:3;stroke-linecap:round}
 .map .zone.sel line.shp{stroke-width:5}
 .map .hitl{stroke:transparent;stroke-width:26;vector-effect:non-scaling-stroke;cursor:grab;touch-action:none}
 .map .zone.del .shp{fill:none;stroke-dasharray:4 4;opacity:.6}
-.map .zone.ro .shp{cursor:default;fill:rgba(110,168,254,.16);stroke:var(--grid)}
+.map .zone.ro .shp{cursor:default;fill:color-mix(in srgb,var(--grid) 16%,transparent);stroke:var(--grid)}
 .map .zone text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;pointer-events:none;font-weight:600}
-.map .wall{stroke:#4a5058;stroke-width:4;stroke-linecap:round;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
+.map .wall{stroke:var(--kaart-inkt);stroke-width:4;stroke-linecap:round;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
 .map .wall.split{stroke-width:1.5;stroke-dasharray:1 7;stroke-opacity:.55}
-.map .wall.selw{stroke:#0B57D0;stroke-width:6;stroke-opacity:.9}
-.map .rsel{fill:rgba(11,87,208,.14);stroke:none;pointer-events:none}
-.map .cut{stroke:#0B57D0;stroke-width:3;stroke-dasharray:8 5;vector-effect:non-scaling-stroke;pointer-events:none}
-.map .calp{fill:#0B57D0;stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke;pointer-events:none}
+.map .wall.selw{stroke:var(--kaart-keuze);stroke-width:6;stroke-opacity:.9}
+.map .rsel{fill:color-mix(in srgb,var(--kaart-keuze) 14%,transparent);stroke:none;pointer-events:none}
+.map .cut{stroke:var(--kaart-keuze);stroke-width:3;stroke-dasharray:8 5;vector-effect:non-scaling-stroke;pointer-events:none}
+.map .calp{fill:var(--kaart-keuze);stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke;pointer-events:none}
 .map.aim{cursor:crosshair;touch-action:none}
 .map.aim .zone{pointer-events:none}
 
@@ -172,9 +188,9 @@ button.wide{width:100%}
 .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .fld{display:flex;flex-direction:column;gap:4px;min-width:0}
 .fld span{font-size:13px;color:var(--mut)}
-.fld input{font:inherit;font-size:16px;min-height:44px;padding:8px 12px;border-radius:8px;border:1px solid var(--ln);background:transparent;color:var(--fg);width:100%;box-sizing:border-box;font-variant-numeric:tabular-nums}
+.fld input{font:inherit;font-size:16px;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--ln);background:transparent;color:var(--fg);width:100%;box-sizing:border-box;font-variant-numeric:tabular-nums}
 .fld input:focus-visible,.fld select:focus-visible{outline:2px solid var(--grid)}
-.fld select{font:inherit;font-size:16px;min-height:44px;padding:8px 12px;border-radius:8px;border:1px solid var(--ln);background:var(--card,transparent);color:var(--fg);width:100%;box-sizing:border-box}
+.fld select{font:inherit;font-size:16px;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--ln);background:var(--card,transparent);color:var(--fg);width:100%;box-sizing:border-box}
 .fld input[type=range]{padding:0;border:0;accent-color:var(--grid)}
 .fld input.bad{border-color:var(--bad)}
 .msg{font-size:14px;line-height:1.4}
@@ -187,7 +203,7 @@ class RobotKaartCard extends TB.Base {
   setConfig(c) {
     if (!c || !c.entity) throw new Error('Geef entity op (de vacuum-entiteit van de robot)');
     this._c = { map: c.entity.replace(/^vacuum\./, 'image.') + '_map', ...c };
-    this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0, wmode: false, wsel: null, outl: null, outl0: null, wsaved: null, wauto: false, rooms: [], rmatch: [], rsel: null, rsplit: null, rsure: null, ov: null, cal: null };
+    this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0, wmode: false, wsel: null, outl: null, outl0: null, wsaved: null, wauto: false, rooms: [], rmatch: [], rsel: null, rsplit: null, rsure: null, ov: null, cal: null, open: openState() };
   }
   // Base hertekent elke 10 s; hier niet, want dat breekt slepen en typen af
   set hass(h) { this._h = h; if (!this._started) { this._started = true; this._draw(); this.load(false, true); } else this.chips(); }
@@ -403,11 +419,13 @@ class RobotKaartCard extends TB.Base {
     if (!S.vb) return `<style>${CSS}</style>${head}<div class="card"><div class="sub">Kaart laden…</div></div>`;
     const v = S.vb, i = S.img, upp = this._upp || 0.3;
     const map = `<div class="card"><div class="head"><span class="lbl">Plattegrond (cm vanaf nulpunt)</span><div class="legend">
-<span><i class="o" style="background:rgba(229,103,95,.3);border:2px solid var(--bad)"></i>no-go</span>
-<span><i class="o" style="background:rgba(140,154,163,.2);border:1px dashed var(--mut)"></i>tapijt</span>
-<span><i class="o" style="background:rgba(140,154,163,.2);border:1px dashed var(--bad)"></i>tapijt zonder toegang</span>
+<span><i class="o" style="background:color-mix(in srgb,var(--bad) 30%,transparent);border:2px solid var(--bad)"></i>no-go</span>
+<span><i class="o" style="background:color-mix(in srgb,var(--mut) 20%,transparent);border:1px dashed var(--mut)"></i>tapijt</span>
+<span><i class="o" style="background:color-mix(in srgb,var(--mut) 20%,transparent);border:1px dashed var(--bad)"></i>tapijt zonder toegang</span>
 <span><i class="o" style="background:var(--fg)"></i>laadstation</span>
 <span><i class="o" style="border:1.5px dashed var(--fg);border-radius:50%"></i>robot</span>
+<span><i class="l"></i>muur</span>
+<span><i class="l d"></i>kamergrens</span>
 <span>✛ nulpunt</span></div></div>
 <svg class="map${S.pick ? ' pick' : ''}${S.wmode ? ' walls' : ''}${S.cal || S.rsplit ? ' aim' : ''}" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" style="--fs:${11 * upp}px" role="img" aria-label="Plattegrond met zones">
 <image href="${S.mapUrl}" x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}"/>
@@ -444,9 +462,8 @@ ${sp?.line ? `<div class="form"><label class="fld"><span>Positie ${sp.axis === '
 <div class="btns"><button class="on" data-a="rdo" ${off}>${S.rsure === 'split' ? 'Zeker? Tik nogmaals' : 'Hier splitsen'}</button><button class="on" data-a="rsplit:" ${busy ? 'disabled' : ''}>Annuleren</button></div>` : ''}` : '<div class="sub">Van deze kamer is de omtrek niet te bepalen, dus splitsen kan hier niet.</div>'}</div>
 <div class="grp"><span class="lbl">Samenvoegen</span>
 ${nb.length ? `<div class="btns">${nb.map(q => `<button class="on" data-a="rmerge:${q.id}" ${off}>${S.rsure === 'merge' + q.id ? 'Zeker? Tik nogmaals' : 'Met ' + esc(q.name)}</button>`).join('')}</div>` : '<div class="sub">Deze kamer grenst aan geen andere kamer.</div>'}</div>`; }
-    return `<div class="card"><span class="lbl">Kamers</span>
-<div class="zl">${rows}</div>${form}
-<div class="sub">${pend ? 'Sla eerst je wijzigingen op of gooi ze weg; daarna kun je kamers aanpassen.' : 'Splitsen, samenvoegen en hernoemen gaan meteen naar de robot. De robot zet daarbij de muren van de betrokken kamers terug naar zijn eigen meting; de andere kamers houden hun muren.'}</div></div>`;
+    return fold(S, 'rooms', 'Kamers', `<div class="zl">${rows}</div>${form}
+<div class="sub">${pend ? 'Sla eerst je wijzigingen op of gooi ze weg; daarna kun je kamers aanpassen.' : 'Splitsen, samenvoegen en hernoemen gaan meteen naar de robot. De robot zet daarbij de muren van de betrokken kamers terug naar zijn eigen meting; de andere kamers houden hun muren.'}</div>`);
   }
   cutPos() { const S = this.S, sp = S.rsplit, o = S.origin; return sp.axis === 'y' ? o.dy * (sp.line[0][1] - o.y) / 10 : o.dx * (sp.line[0][0] - o.x) / 10; }
   // zet de splitslijn door (x, y) in de gekozen kamer; false als dat punt er niet in ligt
@@ -503,23 +520,21 @@ ${nb.length ? `<div class="btns">${nb.map(q => `<button class="on" data-a="rmerg
   ovCard() {
     const S = this.S, o = S.ov, busy = S.loading || S.saving;
     const pick = `<input type="file" id="ovfile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>`;
-    if (!o) return `<div class="card"><span class="lbl">Tekening</span><div class="sub">Leg een plattegrond of bouwtekening half doorzichtig over de kaart. De afbeelding blijft in deze browser en gaat niet naar Home Assistant.</div>
-<div class="btns"><button class="on" data-a="ovpick" ${busy ? 'disabled' : ''}>Afbeelding kiezen</button></div>${pick}</div>`;
-    return `<div class="card"><span class="lbl">Tekening</span>
-${S.cal ? `<div class="sub">Stap ${S.cal.pts.length + 1} van 3. ${CAL[S.cal.pts.length]}</div><div class="btns">${S.cal.pts.length === 2 ? '<button class="on" data-a="ovrot">Kwartslag draaien</button>' : ''}<button class="on" data-a="ovcal">${S.cal.pts.length === 2 ? 'Klaar' : 'Uitlijnen stoppen'}</button></div>` : `
+    if (!o) return fold(S, 'ov', 'Tekening', `<div class="sub">Leg een plattegrond of bouwtekening half doorzichtig over de kaart. De afbeelding blijft in deze browser en gaat niet naar Home Assistant.</div>
+<div class="btns"><button class="on" data-a="ovpick" ${busy ? 'disabled' : ''}>Afbeelding kiezen</button></div>${pick}`);
+    return fold(S, 'ov', 'Tekening', `${S.cal ? `<div class="sub">Stap ${S.cal.pts.length + 1} van 3. ${CAL[S.cal.pts.length]}</div><div class="btns">${S.cal.pts.length === 2 ? '<button class="on" data-a="ovrot">Kwartslag draaien</button>' : ''}<button class="on" data-a="ovcal">${S.cal.pts.length === 2 ? 'Klaar' : 'Uitlijnen stoppen'}</button></div>` : `
 <div class="btns"><button class="on" data-a="ovshow" aria-pressed="${o.show}">Tekening tonen: ${o.show ? 'aan' : 'uit'}</button></div>
 <div class="form"><label class="fld"><span>Doorzichtigheid</span><input type="range" data-of="op" min="10" max="90" step="5" value="${Math.round(o.op * 100)}" aria-label="Doorzichtigheid van de tekening"></label></div>
 <div class="sub">${o.m ? 'De tekening is geplaatst.' : 'De tekening is nog niet geplaatst. Draai hem eerst goed, leg dan één hoek vast en sleep hem op maat.'}</div>
 <div class="btns"><button class="on" data-a="ovcal" ${busy ? 'disabled' : ''}>Uitlijnen</button><button class="on" data-a="ovrot">Kwartslag draaien</button></div>
-<div class="btns"><button class="on" data-a="ovpick">Andere afbeelding</button><button class="on" data-a="ovdel">${S.rsure === 'ovdel' ? 'Zeker? Tik nogmaals' : 'Tekening weghalen'}</button></div>`}${pick}</div>`;
+<div class="btns"><button class="on" data-a="ovpick">Andere afbeelding</button><button class="on" data-a="ovdel">${S.rsure === 'ovdel' ? 'Zeker? Tik nogmaals' : 'Tekening weghalen'}</button></div>`}${pick}`);
   }
   wallCard() {
     const S = this.S, busy = S.loading || S.saving;
-    if (!S.outl) return `<div class="card"><span class="lbl">Muren</span><div class="sub">De robot geeft van deze kaart geen kameromtrekken, dus muren verplaatsen kan hier niet.</div></div>`;
+    if (!S.outl) return fold(S, 'walls', 'Muren', `<div class="sub">De robot geeft van deze kaart geen kameromtrekken, dus muren verplaatsen kan hier niet.</div>`);
     const w = this.wallSel(), wch = this.wallsChanged(), fit = this.wallsFit(), same = fit && sameRooms(S.wsaved.rooms, S.outl);
     const when = S.wsaved ? new Date(S.wsaved.t).toLocaleString('nl-NL', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
-    return `<div class="card"><span class="lbl">Muren</span>
-<div class="sub">${S.wmode ? 'Sleep een muur haaks op zichzelf, of tik hem aan en vul de positie in. Zones en tapijten staan zolang vast.' : 'Muren zijn de randen van de kamers op de kaart van de robot.'}</div>
+    return fold(S, 'walls', 'Muren', `<div class="sub">${S.wmode ? 'Sleep een muur haaks op zichzelf, of tik hem aan en vul de positie in. Zones en tapijten staan zolang vast.' : 'Muren zijn de randen van de kamers op de kaart van de robot.'}</div>
 <div class="btns"><button class="on" data-a="wmode" aria-pressed="${S.wmode}" ${busy ? 'disabled' : ''}>${S.wmode ? 'Klaar met muren' : 'Muren verplaatsen'}</button></div>
 ${S.wmode && w ? `<div class="grp"><span class="lbl">${w.open ? 'Open grens' : 'Muur'} ${w.axis === 'x' ? 'verticaal' : 'horizontaal'} · ${nl((w.to - w.from) / 10, 0)} cm lang</span>
 <div class="form"><label class="fld"><span>Positie ${w.axis === 'x' ? 'X' : 'Y'} (cm)</span><input data-wf="pos" inputmode="decimal" autocomplete="off" value="${nl(this.wallPos(w))}"></label></div>
@@ -528,7 +543,7 @@ ${S.wmode && w ? `<div class="grp"><span class="lbl">${w.open ? 'Open grens' : '
 <div class="sub">${S.wsaved ? 'Bewaard op ' + esc(when) + '.' + (fit ? (same ? ' De kaart staat nu zo.' : '') : ' De kamers zijn sindsdien veranderd, dus deze stand past niet meer. Bewaar de muren opnieuw.') : 'Nog niets bewaard. De robot zet muren terug naar zijn eigen meting als je zones of kamers wijzigt.'}</div>
 <div class="btns"><button class="on" data-a="wsave" ${busy || wch ? 'disabled' : ''}>Muren bewaren</button>${S.wsaved ? `<button class="on" data-a="wrestore" ${busy || !fit || same ? 'disabled' : ''}>Bewaarde muren terugzetten</button>` : ''}</div>
 ${wch ? '<div class="sub">Sla de wijziging eerst op; daarna kun je de muren bewaren.</div>' : ''}
-${S.wsaved ? `<div class="btns"><button class="on" data-a="wauto" aria-pressed="${S.wauto}">Na elke opslag terugzetten: ${S.wauto ? 'aan' : 'uit'}</button></div>` : ''}</div></div>`;
+${S.wsaved ? `<div class="btns"><button class="on" data-a="wauto" aria-pressed="${S.wauto}">Na elke opslag terugzetten: ${S.wauto ? 'aan' : 'uit'}</button></div>` : ''}</div>`);
   }
   side() {
     const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), pend = this.pendN(), busy = S.loading || S.saving;
@@ -552,9 +567,8 @@ ${z && z.type === t ? form : ''}</div>`;
 ${this.roomCard()}
 ${this.wallCard()}
 ${this.ovCard()}
-<div class="card"><span class="lbl">Nulpunt</span>
-<div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
-<div class="btns"><button class="on" data-a="pick">${S.pick ? 'Kiezen annuleren' : 'Nulpunt kiezen op kaart'}</button><button class="on" data-a="flipx">X omkeren</button><button class="on" data-a="flipy">Y omkeren</button></div></div>
+${fold(S, 'origin', 'Nulpunt', `<div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
+<div class="btns"><button class="on" data-a="pick">${S.pick ? 'Kiezen annuleren' : 'Nulpunt kiezen op kaart'}</button><button class="on" data-a="flipx">X omkeren</button><button class="on" data-a="flipy">Y omkeren</button></div>`)}
 <div class="card"><span class="lbl">Naar de robot</span>
 ${S.msg ? `<div class="msg ${S.msg.ok ? 'ok' : 'err'}">${S.msg.ok ? '✓' : '⚠'} ${esc(S.msg.t)}</div>` : ''}
 <div class="sub">${pend ? pend + (pend === 1 ? ' wijziging staat' : ' wijzigingen staan') + ' klaar. De robot verandert pas bij opslaan.' : 'Geen wijzigingen. De kaart toont wat de robot nu heeft.'}</div>
@@ -597,6 +611,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const R = this.shadowRoot;
     R.querySelectorAll('#side [data-a]').forEach(b => { b.onclick = () => this.act(b.dataset.a); });
     R.querySelectorAll('#side [data-sel]').forEach(b => { b.onclick = () => { this.S.sel = b.dataset.sel; this.paint(); }; });
+    R.querySelectorAll('#side details[data-d]').forEach(d => { d.ontoggle = () => { const S = this.S; if (!!S.open[d.dataset.d] === d.open) return; S.open[d.dataset.d] = d.open; try { localStorage.setItem('robotkaart-open', JSON.stringify(S.open)); } catch (e) { /* geen opslag */ } }; });
     R.querySelectorAll('#side [data-rsel]').forEach(b => { b.onclick = () => { const S = this.S; S.rsel = S.rsel === b.dataset.rsel ? null : b.dataset.rsel; S.rsplit = null; S.rsure = null; S.sel = null; this._draw(); }; });
     const pos = R.querySelector('#side input[data-rf=pos]');
     if (pos) { const go = () => { const S = this.S, sp = S.rsplit, o = S.origin, v = parseNl(pos.value), err = R.getElementById('perr'); if (!sp?.pt) return;
