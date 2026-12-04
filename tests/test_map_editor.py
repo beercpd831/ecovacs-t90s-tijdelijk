@@ -111,6 +111,10 @@ def test_vacuum_methods_end_to_end_with_fake_device():
                 return {"ret": "ok", "resp": {"body": {"code": 0, "data": {"subsets": data, "type": args["type"]}}}}
             if name == "setMapSet_V2":
                 return {"ret": "ok", "resp": {"body": {"code": 0, "msg": "ok"}}}
+            if name == "getMapInfo_V2":
+                return {"ret": "ok", "resp": {"body": {"code": 0, "data": {"info": OUTLINE_INFO, "type": "1"}}}}
+            if name == "setMapInfo_V2":
+                return {"ret": "ok", "resp": {"body": {"code": 0, "msg": "ok"}}}
             return {"ret": "ok", "resp": {"body": {"code": 0, "data": {"mid": "24229858", "chargePos": [{"x": -118, "y": -32}], "deebotPos": {"x": -118, "y": -32}}}}}
 
     class Pos:
@@ -132,6 +136,12 @@ def test_vacuum_methods_end_to_end_with_fake_device():
         _async_map_positions = vacuum.EcovacsVacuum._async_map_positions
 
     e = E()
+    o = asyncio.run(vacuum.EcovacsVacuum.async_get_map_outlines(e))
+    assert o["map_id"] == "24229858" and [r["key"] for r in o["rooms"]] == ["0", "1", "2", "3"]
+    sent.clear()
+    assert asyncio.run(vacuum.EcovacsVacuum.async_set_map_outlines(e, o["rooms"], "24229858")) == {"code": 0, "msg": "ok"}
+    assert sent[-1][0] == "setMapInfo_V2" and sent[-1][1]["type"] == "1" and sent[-1][1]["info"][0] == "1" and len(sent[-1][1]["info"]) == 5
+    sent.clear()
     res = asyncio.run(vacuum.EcovacsVacuum.async_get_map_zones(e))
     assert res["map_id"] == "24229858"
     assert [(z["type"], z["id"]) for z in res["zones"]] == [("vw", "0"), ("vw", "1"), ("ct", "8"), ("ct", "10")]
@@ -193,3 +203,15 @@ def test_build_outline_params_rejects(rooms):
         me.build_outline_params("1", rooms)
     with pytest.raises(HomeAssistantError):
         me.build_outline_params("", [{"key": "0", "points": [[0, 0, "1"], [10, 0, "1"], [10, 10, "1"]]}])
+
+
+def test_outline_methods_live_on_the_entity_class():
+    from custom_components.ecovacs import services, vacuum
+
+    # every registered service function must exist on both vacuum classes
+    import re, pathlib
+    funcs = re.findall(r'func="(\w+)"', pathlib.Path(services.__file__).read_text())
+    assert "async_get_map_outlines" in funcs and "async_set_map_outlines" in funcs
+    for cls in (vacuum.EcovacsVacuum, vacuum.EcovacsLegacyVacuum):
+        for f in funcs:
+            assert callable(getattr(cls, f, None)), (cls.__name__, f)
