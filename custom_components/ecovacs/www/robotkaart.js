@@ -123,7 +123,7 @@ const CSS = `
 .map .zone.del .shp{fill:none;stroke-dasharray:4 4;opacity:.6}
 .map .zone.ro .shp{cursor:default;fill:rgba(110,168,254,.16);stroke:var(--grid)}
 .map .zone text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;pointer-events:none;font-weight:600}
-.map .wall{stroke:#16202a;stroke-width:3;stroke-linecap:round;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
+.map .wall{stroke:#4a5058;stroke-width:4;stroke-linecap:round;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
 .map .wall.open{stroke-width:2;stroke-dasharray:5 5}
 .map .wall.sel{stroke:#0B57D0;stroke-width:6}
 .map .hitw{stroke:transparent;stroke-width:44;vector-effect:non-scaling-stroke;touch-action:none}
@@ -219,6 +219,8 @@ class RobotKaartCard extends TB.Base {
       const k = Math.round(x) + ',' + Math.round(y); if (seen.has(k)) return; seen.add(k); S.corners.push([Math.round(x * MM), Math.round(-y * MM)]); }));
     // de kaart tekent zones, spoor en robot zelf ook; die komen hier uit de eigen lagen
     svg.querySelectorAll('g.w, path[transform^="scale(0.2"], use').forEach(n => n.remove());
+    // met kameromtrekken tekent de kaart de muren zelf (ook verplaatste); anders blijven die van het kaartbeeld staan
+    if (S.outl) svg.querySelectorAll('g.o').forEach(n => n.remove());
     // ruimte links en onder voor de maatlabels
     const pad = 4, lab = 16; S.vb = { x: vb[0] - lab, y: vb[1] - pad, w: vb[2] + lab + pad, h: vb[3] + pad + lab * 0.6 }; S.img = { x: vb[0], y: vb[1], w: vb[2], h: vb[3] };
     S.mapUrl = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
@@ -242,9 +244,12 @@ class RobotKaartCard extends TB.Base {
     this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }).catch(() => null).then(r => { const v = r?.value || {}, e = v[this._c.entity] || {};
       return this._h.connection.sendMessagePromise({ type: 'frontend/set_user_data', key: 'robotkaart', value: { ...v, [this._c.entity]: { maps: { ...(e.maps || {}), [id]: o } } } }); }).catch(() => null);
   }
+  // hoeken waar je het nulpunt op kunt zetten: die van de getekende muren
+  cornerList() { const S = this.S; if (!S.outl) return S.corners; const seen = new Set(), out = [];
+    for (const r of S.outl) for (const q of r.points) { const k = q[0] + ',' + q[1]; if (!seen.has(k)) { seen.add(k); out.push([q[0], q[1]]); } } return out; }
   defaultOrigin() {
     // hoek linksonder van de plattegrond: daar meet je vanaf twee muren
-    const c = this.S.corners; if (!c.length) { this.S.origin = { x: 0, y: 0, dx: 1, dy: 1 }; return; }
+    const c = this.cornerList(); if (!c.length) { this.S.origin = { x: 0, y: 0, dx: 1, dy: 1 }; return; }
     const minX = Math.min(...c.map(p => p[0])), minY = Math.min(...c.map(p => p[1]));
     const best = c.reduce((a, p) => Math.hypot(p[0] - minX, p[1] - minY) < Math.hypot(a[0] - minX, a[1] - minY) ? p : a);
     this.S.origin = { x: best[0], y: best[1], dx: 1, dy: 1 };
@@ -320,8 +325,8 @@ class RobotKaartCard extends TB.Base {
       if (z.type === 'ct') (sel ? carpetsTop : carpets).push(g); else out.push(g);
     }
     out.unshift(...carpets, ...carpetsTop);
-    // muren: zichtbaar tijdens het verplaatsen en zolang er een wijziging klaarstaat
-    if (S.outl && (S.wmode || this.wallsChanged())) for (const w of wallsOf(S.outl)) {
+    // muren komen uit de kameromtrekken van de robot: het kaartbeeld van de integratie volgt verplaatste muren niet
+    if (S.outl) for (const w of wallsOf(S.outl)) {
       const X = w.axis === 'x', c = `x1="${(X ? w.at : w.from) / MM}" y1="${-(X ? w.from : w.at) / MM}" x2="${(X ? w.at : w.to) / MM}" y2="${-(X ? w.to : w.at) / MM}"`;
       out.push(`<line class="wall${w.open ? ' open' : ''}${w.id === S.wsel ? ' sel' : ''}" ${c}/>` + (S.wmode ? `<line class="hitw" data-wall="${w.id}" style="cursor:${X ? 'ew' : 'ns'}-resize" ${c}/>` : ''));
     }
@@ -330,7 +335,7 @@ class RobotKaartCard extends TB.Base {
       out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
     if (o) { const a = 14 * upp, x = o.x / MM, y = -o.y / MM;
       out.push(`<path class="org" d="M${x} ${y}h${o.dx * a * 2}M${x} ${y}v${-o.dy * a * 2}"/><circle class="orgdot" cx="${x}" cy="${y}" r="${4 * upp}"/>`); }
-    if (S.pick) for (const [x, y] of S.corners)
+    if (S.pick) for (const [x, y] of this.cornerList())
       out.push(`<circle class="cornerhit" data-corner="${x},${y}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="corner" cx="${x / MM}" cy="${-y / MM}" r="${5 * upp}"/>`);
     return out.join('');
   }
