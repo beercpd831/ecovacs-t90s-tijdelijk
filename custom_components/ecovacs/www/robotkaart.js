@@ -4,6 +4,7 @@
 // ecovacs.set_map_zone, ecovacs.delete_map_zone, ecovacs.get_map_outlines en ecovacs.set_map_outlines.
 import '/local/tb/common.js?v=4';
 import { wallsOf, moveWall, snapWall, wallRange, sameShape, sameRooms } from './robotkaart-muren.js?v=7';
+import { circleRects, findRound, ROUND_OVER } from './robotkaart-rond.js?v=10';
 
 const TB = window.__TB;
 const MM = 50;            // millimeters per eenheid in de kaart-SVG van de integratie
@@ -128,6 +129,7 @@ const CSS = `
 .map .wall.sel{stroke:#0B57D0;stroke-width:6}
 .map .hitw{stroke:transparent;stroke-width:44;vector-effect:non-scaling-stroke;touch-action:none}
 .map.walls .zone{pointer-events:none;opacity:.45}
+.map .cov{fill:none;stroke:var(--bad);stroke-width:1;stroke-dasharray:3 3;vector-effect:non-scaling-stroke;pointer-events:none}
 .map .hit{fill:transparent;touch-action:none;cursor:nwse-resize}
 .map .hnd{fill:var(--bg);stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:none}
 .map .org{stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;fill:none}
@@ -201,7 +203,15 @@ class RobotKaartCard extends TB.Base {
       await Promise.all([S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
       S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
       S.robot = data.robot;
-      S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => { const sub = z.type === 'ct' ? String((z.meta || [])[0] ?? '1') : null; return { key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points, z.type), orig: z.points.map(p => [p[0], p[1]]), sub, sub0: sub, del: false }; });
+      S.zones = data.zones.filter(z => z.points && LAYERS[z.type]).map(z => { const sub = z.type === 'ct' ? String((z.meta || [])[0] ?? '1') : null; const orig = z.points.map(p => [p[0], p[1]]); return { key: z.type + z.id, id: z.id, type: z.type, s: shapeFromPoints(z.points, z.type), orig, parts: [{ id: z.id, pts: orig }], sub, sub0: sub, del: false }; });
+      // een ronde no-go-zone staat op de robot als drie rechthoeken: hier weer één zone
+      for (const g of findRound(S.zones.filter(z => z.type === 'vw' && z.s.shape === 'rect').map(z => ({ id: z.id, pts: z.orig })))) {
+        const parts = g.ids.map(id => S.zones.find(z => z.type === 'vw' && z.id === id)), at = S.zones.indexOf(parts[0]);
+        const zone = { key: 'vw' + g.ids[0], id: g.ids[0], type: 'vw', s: g.s, parts: parts.map(q => ({ id: q.id, pts: q.orig })), sub: null, sub0: null, del: false };
+        // staan de rechthoeken er net anders (in de app verschoven), dan telt de zone als gewijzigd en zet opslaan ze recht
+        zone.orig = g.exact ? circleRects(g.s).flat() : parts.flatMap(q => q.orig);
+        S.zones.splice(at, 1, zone); S.zones = S.zones.filter(z => !parts.slice(1).includes(z));
+      }
       // kamers: [id, naam, soort, .., .., x, y, ...]; de naam is leeg zolang je hem in de app niet hebt gewijzigd
       S.rooms = data.zones.filter(z => z.type === 'ar' && Array.isArray(z.raw) && z.raw.length > 6).map(z => ({ name: String(z.raw[1] || '').trim() || ROOMS[+z.raw[2]] || 'Kamer', x: +z.raw[5], y: +z.raw[6] })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y));
       if (!S.zones.some(z => z.key === S.sel)) S.sel = null;
@@ -288,7 +298,12 @@ class RobotKaartCard extends TB.Base {
     else { const b = bbox(s); z.s = moveShape(s, Math.round(x1 - b.x1), Math.round(y1 - b.y1)); }
     return null;
   }
-  changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || z.sub !== z.sub0 || !samePts(pointsFromShape(z.s, z.type), z.orig); }
+  // de punten zoals ze op de robot horen te staan; een ronde no-go-zone is drie rechthoeken
+  isRound(z) { return z.type === 'vw' && z.s.shape === 'circle'; }
+  zonePts(z) { return this.isRound(z) ? circleRects(z.s).flat() : pointsFromShape(z.s, z.type); }
+  // een ronde zone uit een oudere versie staat nog als veelhoek op de robot, en die negeert hij
+  legacy(z) { return this.isRound(z) && z.id != null && z.parts.length !== 3; }
+  changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || z.sub !== z.sub0 || !samePts(this.zonePts(z), z.orig); }
   pending() { return this.S.zones.filter(z => this.changed(z)); }
   wallsChanged() { const S = this.S; return !!(S.outl && S.outl0 && !sameRooms(S.outl, S.outl0)); }
   pendN() { return this.pending().length + (this.wallsChanged() ? 1 : 0); }
@@ -300,7 +315,7 @@ class RobotKaartCard extends TB.Base {
   wallAfter(w, at) { const q = wallsOf(this.S.outl).find(v => v.axis === w.axis && v.at === at && v.from <= w.from && v.to >= w.to); return q ? q.id : null; }
   wallsFit() { const S = this.S; return !!(S.wsaved && S.outl0 && sameShape(S.wsaved.rooms, S.outl0)); }
   label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : LAYERS[z.type].nw + ' ' + z.n; }
-  status(z) { if (z.del) return 'wordt verwijderd'; const c = this.changed(z); return (c ? (z.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + (z.type === 'ct' ? carpetName(z.sub).toLowerCase() + ' · ' : '') + this.size(z); }
+  status(z) { if (z.del) return 'wordt verwijderd'; const c = this.changed(z); return (c ? (z.id == null ? 'nieuw · ' : this.legacy(z) ? 'wordt omgezet · ' : 'gewijzigd · ') : '') + (z.type === 'ct' ? carpetName(z.sub).toLowerCase() + ' · ' : '') + this.size(z); }
   size(z) { const s = z.s, b = bbox(s); if (s.shape === 'line') return 'lijn ' + nl(Math.hypot(s.x2 - s.x1, s.y2 - s.y1) / 10, 0) + ' cm'; return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
 
   // ---- tekenen ----------------------------------------------------------
@@ -335,6 +350,8 @@ class RobotKaartCard extends TB.Base {
       out.push(`<line class="wall${w.open ? ' open' : ''}${w.id === S.wsel ? ' sel' : ''}" ${c}/>` + (S.wmode ? `<line class="hitw" data-wall="${w.id}" style="cursor:${X ? 'ew' : 'ns'}-resize" ${c}/>` : ''));
     }
     const z = S.zones.find(q => q.key === S.sel);
+    // wat de robot echt afsluit bij een ronde zone
+    if (z && !z.del && this.isRound(z)) for (const r of circleRects(z.s)) out.push(`<path class="cov" d="M${r.map(q => q[0] / MM + ' ' + -q[1] / MM).join('L')}Z"/>`);
     if (z && !z.del && !S.pick && !S.wmode) for (const [h, x, y] of this.handles(z))
       out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
     if (o) { const a = 14 * upp, x = o.x / MM, y = -o.y / MM;
@@ -405,7 +422,7 @@ ${S.wsaved ? `<div class="btns"><button class="on" data-a="wauto" aria-pressed="
         ? fld('x', 'Midden X', f.x) + fld('y', 'Midden Y', f.y) + fld('d', 'Diameter', f.d)
         : z.s.shape === 'line' ? fld('x', 'Begin X', f.x) + fld('y', 'Begin Y', f.y) + fld('x2', 'Eind X', f.x2) + fld('y2', 'Eind Y', f.y2)
         : fld('x', 'X tot de zone', f.x) + fld('y', 'Y tot de zone', f.y) + fld('w', 'Breedte (langs X)', f.w) + fld('h', 'Diepte (langs Y)', f.h)}</div>
-<div class="msg err" id="ferr" hidden></div>${z.type === 'ct' ? `<div class="grp"><span class="lbl">Wat de robot hier doet</span><div class="opts">${CARPET.map(([v, n]) => `<button class="on${z.sub === v ? ' cur' : ''}" data-a="sub:${v}" aria-pressed="${z.sub === v}">${n}</button>`).join('')}</div></div>` : ''}${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c && z.type === 'vw' ? '<div class="sub">De Ecovacs-app toont ronde zones niet. Je ziet en beheert ze alleen hier.</div>' : ''}
+<div class="msg err" id="ferr" hidden></div>${z.type === 'ct' ? `<div class="grp"><span class="lbl">Wat de robot hier doet</span><div class="opts">${CARPET.map(([v, n]) => `<button class="on${z.sub === v ? ' cur' : ''}" data-a="sub:${v}" aria-pressed="${z.sub === v}">${n}</button>`).join('')}</div></div>` : ''}${z.s.shape === 'poly' ? '<div class="sub">Deze zone is een veelhoek: verplaatsen kan, van vorm veranderen niet. De Ecovacs-app toont hem niet.</div>' : ''}${c && z.type === 'vw' ? `<div class="sub">${this.legacy(z) ? 'Deze ronde zone staat nog als veelhoek op de robot, en die negeert hij bij het rijden. Opslaan zet hem om. ' : ''}De robot houdt zich alleen aan rechthoeken. Een ronde zone bestaat daarom uit drie rechthoeken (gestippeld), die tot ${nl(z.s.r * ROUND_OVER / 10, 0)} cm buiten de cirkel steken. In de app zie je die drie los.</div>` : ''}
 <div class="btns"><button class="on" data-a="del">${z.type === 'ct' ? 'Tapijt' : 'Zone'} verwijderen</button></div></div>`;
     } else if (z) form = `<div class="grp"><span class="lbl">${esc(this.label(z))}</span><div class="sub">${z.type === 'ct' ? 'Dit tapijt' : 'Deze zone'} wordt bij opslaan verwijderd.</div><div class="btns"><button class="on" data-a="undel">Toch houden</button></div></div>`;
     const layerCard = t => `<div class="card"><span class="lbl">${LAYERS[t].plural}</span>
@@ -563,7 +580,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       const [, type, sh] = a.split(':'), h = type === 'ct' ? 500 : 250;
       const cx = snap((S.vb.x + S.vb.w / 2) * MM), cy = snap(-(S.vb.y + S.vb.h / 2) * MM), n = ++S.n;
       // een nieuw tapijt begint op 'alleen vacuüm', net als in de app
-      S.zones.push({ key: 'n' + n, n, id: null, type, orig: [], del: false, sub: type === 'ct' ? '1' : null, sub0: null, s: sh === 'rect' ? { shape: 'rect', x1: cx - h, x2: cx + h, y1: cy - h, y2: cy + h } : sh === 'line' ? { shape: 'line', x1: cx - 500, y1: cy, x2: cx + 500, y2: cy } : { shape: 'circle', cx, cy, r: h } });
+      S.zones.push({ key: 'n' + n, n, id: null, type, orig: [], parts: [], del: false, sub: type === 'ct' ? '1' : null, sub0: null, s: sh === 'rect' ? { shape: 'rect', x1: cx - h, x2: cx + h, y1: cy - h, y2: cy + h } : sh === 'line' ? { shape: 'line', x1: cx - 500, y1: cy, x2: cx + 500, y2: cy } : { shape: 'circle', cx, cy, r: h } });
       S.sel = 'n' + n; S.msg = null; this.paint(); return;
     }
     if (a.startsWith('sub:') && z && z.type === 'ct') { z.sub = a.slice(4); S.msg = null; this.paint(); return; }
@@ -590,7 +607,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     for (const e of d.zones) {
       // alleen wat nog past bij wat de robot nu heeft; de rest vervalt
       if (!e || !LAYERS[e.type]?.edit || !e.s || !['rect', 'circle', 'line', 'poly'].includes(e.s.shape) || !Array.isArray(e.orig)) { lost++; continue; }
-      if (e.id == null) { const n = ++S.n; S.zones.push({ key: 'n' + n, n, id: null, type: e.type, orig: [], del: false, sub: e.type === 'ct' ? String(e.sub ?? '1') : null, sub0: null, s: e.s }); done++; continue; }
+      if (e.id == null) { const n = ++S.n; S.zones.push({ key: 'n' + n, n, id: null, type: e.type, orig: [], parts: [], del: false, sub: e.type === 'ct' ? String(e.sub ?? '1') : null, sub0: null, s: e.s }); done++; continue; }
       const z = S.zones.find(q => q.type === e.type && q.id === e.id);
       if (!z || !samePts(z.orig, e.orig)) { lost++; continue; }
       z.s = e.s; z.del = !!e.del; if (z.type === 'ct' && e.sub != null) z.sub = String(e.sub); done++;
@@ -606,16 +623,27 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   async save() {
     const S = this.S, todo = this.pending(), wch = this.wallsChanged(), total = todo.length + (wch ? 1 : 0); if (!total || S.saving) return;
     // bewaar wat de robot nu heeft, zodat één stap terug kan
-    try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), types: Object.keys(LAYERS).filter(t => LAYERS[t].edit), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).map(z => ({ type: z.type, points: z.orig, sub: z.sub0 })) })); } catch (e) { /* geen opslag */ }
+    try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), types: Object.keys(LAYERS).filter(t => LAYERS[t].edit), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).flatMap(z => z.parts.map(q => ({ type: z.type, points: q.pts, sub: z.sub0 }))) })); } catch (e) { /* geen opslag */ }
     S.saving = true; S.msg = null; this.paint();
     let done = 0;
     try {
       const now = await this.call('get_map_zones', { types: ['vw'] });
       if (String(now.map_id) !== String(S.mapId)) throw new Error('de robot gebruikt intussen een andere kaart. Er is niets opgeslagen.');
       // eerst verwijderen, dan wijzigen, dan toevoegen: zo verschuiven er geen nummers onderweg
-      for (const z of todo.filter(q => q.del)) { await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId }); done++; }
-      for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
-      for (const z of todo.filter(q => !q.del && q.id == null)) { await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
+      // per zone één of meer opdrachten: een ronde no-go-zone is drie rechthoeken op de robot
+      const ops = [], left = new Map(), op = (z, kind, data) => { ops.push({ z, kind, data }); left.set(z, (left.get(z) || 0) + 1); };
+      for (const z of todo) {
+        const sub = z.type === 'ct' ? { subtype: z.sub } : {};
+        if (z.del) { for (const q of z.parts) op(z, 'del', { zone_id: q.id }); continue; }
+        if (!this.isRound(z)) { op(z, z.id != null ? 'mod' : 'add', { ...(z.id != null ? { zone_id: z.id } : {}), points: pointsFromShape(z.s, z.type), ...sub }); continue; }
+        const rects = circleRects(z.s);
+        if (z.parts.length === 3) rects.forEach((pts, i) => op(z, 'mod', { zone_id: z.parts[i].id, points: pts }));
+        else { for (const q of z.parts) op(z, 'del', { zone_id: q.id }); rects.forEach(pts => op(z, 'add', { points: pts })); }
+      }
+      for (const kind of ['del', 'mod', 'add']) for (const o of ops.filter(q => q.kind === kind)) {
+        await this.call(kind === 'del' ? 'delete_map_zone' : 'set_map_zone', { zone_type: o.z.type, map_id: S.mapId, ...o.data });
+        left.set(o.z, left.get(o.z) - 1); if (!left.get(o.z)) done++;
+      }
       let extra = '';
       if (wch) { await this.call('set_map_outlines', { map_id: S.mapId, rooms: S.outl }); done++;
         // wie muren automatisch laat terugzetten, wil na een eigen wijziging de nieuwe stand bewaren
@@ -644,8 +672,8 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       // Alleen de lagen die in de bewaarde stand zitten (een oudere stand kent geen tapijten),
       // en wat al gelijk is blijft staan: zo houdt het zijn nummer.
       const types = p.types || ['vw'], want = p.zones.filter(z => types.includes(z.type));
-      const same = (q, z) => q.type === z.type && samePts(q.orig, z.points) && (q.type !== 'ct' || q.sub0 === (z.sub || '1'));
-      const have = S.zones.filter(q => q.id != null && types.includes(q.type)), keep = new Set();
+      const same = (q, z) => q.type === z.type && samePts(q.pts, z.points) && (q.type !== 'ct' || q.sub === (z.sub || '1'));
+      const have = S.zones.filter(q => q.id != null && types.includes(q.type)).flatMap(q => q.parts.map(part => ({ type: q.type, id: part.id, pts: part.pts, sub: q.sub0 }))), keep = new Set();
       const todo = want.filter(z => { const q = have.find(h => !keep.has(h) && same(h, z)); if (q) keep.add(q); return !q; });
       for (const q of have) if (!keep.has(q)) await this.call('delete_map_zone', { zone_id: q.id, zone_type: q.type, map_id: S.mapId });
       for (const z of todo) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points, ...(z.type === 'ct' ? { subtype: z.sub || '1' } : {}) });
