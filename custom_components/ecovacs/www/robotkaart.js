@@ -172,10 +172,13 @@ class RobotKaartCard extends TB.Base {
     this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0, wmode: false, wsel: null, outl: null, outl0: null, wsaved: null, wauto: false };
   }
   // Base hertekent elke 10 s; hier niet, want dat breekt slepen en typen af
-  set hass(h) { this._h = h; if (!this._started) { this._started = true; this._draw(); this.load(); } else this.chips(); }
+  set hass(h) { this._h = h; if (!this._started) { this._started = true; this._draw(); this.load(false, true); } else this.chips(); }
   // alleen bij een andere breedte opnieuw tekenen: de hoogte verandert al als het toetsenbord opent
-  connectedCallback() { this._ro = new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w === this._w) return; this._w = w; if (!this._drag && this.shadowRoot && this._started) this._draw(); }); this._ro.observe(this); }
-  disconnectedCallback() { this._ro?.disconnect(); if (this.S?.mapUrl) URL.revokeObjectURL(this.S.mapUrl); }
+  connectedCallback() {
+    // concept meteen wegschrijven als de pagina verdwijnt of naar de achtergrond gaat
+    this._flush = () => { clearTimeout(this._dt); this.draftSave(); }; window.addEventListener('pagehide', this._flush); document.addEventListener('visibilitychange', this._flush);
+    this._ro = new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w === this._w) return; this._w = w; if (!this._drag && this.shadowRoot && this._started) this._draw(); }); this._ro.observe(this); }
+  disconnectedCallback() { this._flush?.(); window.removeEventListener('pagehide', this._flush); document.removeEventListener('visibilitychange', this._flush); this._ro?.disconnect(); if (this.S?.mapUrl) URL.revokeObjectURL(this.S.mapUrl); }
   getCardSize() { return 12; }
 
   // ---- gegevens ---------------------------------------------------------
@@ -183,7 +186,7 @@ class RobotKaartCard extends TB.Base {
     const r = await this._h.connection.sendMessagePromise({ type: 'call_service', domain: 'ecovacs', service, service_data: data || {}, target: { entity_id: this._c.entity }, return_response: true });
     return r.response[this._c.entity];
   }
-  async load(keepMsg) {
+  async load(keepMsg, withDraft) {
     const S = this.S;
     S.loading = true; S.err = null; if (!keepMsg) S.msg = null; this._draw();
     try {
@@ -203,6 +206,7 @@ class RobotKaartCard extends TB.Base {
       S.rooms = data.zones.filter(z => z.type === 'ar' && Array.isArray(z.raw) && z.raw.length > 6).map(z => ({ name: String(z.raw[1] || '').trim() || ROOMS[+z.raw[2]] || 'Kamer', x: +z.raw[5], y: +z.raw[6] })).filter(r => Number.isFinite(r.x) && Number.isFinite(r.y));
       if (!S.zones.some(z => z.key === S.sel)) S.sel = null;
       if (!S.origin) this.defaultOrigin();
+      if (withDraft) this.draftApply();
     } catch (e) { S.err = 'Kaartgegevens ophalen lukt niet: ' + (e.message || e.code || e); }
     S.loading = false; this._draw();
   }
@@ -432,7 +436,8 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const R = this.shadowRoot; if (!R) return;
     const d = R.getElementById('dyn'); if (d) d.innerHTML = this.dyn();
     if (!skipSide) { const s = R.getElementById('side'); if (s) { s.innerHTML = this.side(); this.bindSide(); } }
-    this.chips();
+    this.chips();    // concept bijwerken, niet bij elke muisbeweging
+    clearTimeout(this._dt); this._dt = setTimeout(() => this.draftSave(), 250);
   }
 
   // ---- bediening --------------------------------------------------------
@@ -546,7 +551,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   act(a) {
     const S = this.S, z = S.zones.find(q => q.key === S.sel);
     if (a !== 'restore') S.sure = false;
-    if (a === 'reload') { S.sel = null; S.pick = false; this.load(); return; }
+    if (a === 'reload') { S.sel = null; S.pick = false; this.draftDrop(); this.load(); return; }
     if (a === 'wmode') { S.wmode = !S.wmode; S.sel = null; S.wsel = null; S.pick = false; this._draw(); return; }
     if (a === 'wsave' && S.outl0) { S.wsaved = { t: Date.now(), rooms: cloneRooms(S.outl0) }; this.savePrefs(); S.msg = { ok: true, t: 'Muren bewaard.' }; this.paint(); return; }
     if (a === 'wrestore' && this.wallsFit()) { S.outl = cloneRooms(S.wsaved.rooms); S.wsel = null; S.msg = null; this.paint(); return; }
@@ -566,6 +571,35 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     if (a === 'undel' && z) { z.del = false; this.paint(); return; }
     if (a === 'save') return this.save();
     if (a === 'restore') { if (!S.sure) { S.sure = true; this.paint(); clearTimeout(this._sureT); this._sureT = setTimeout(() => { S.sure = false; this.paint(); }, 5000); return; } S.sure = false; return this.restore(); }
+  }
+  // Concept: wat nog niet is opgeslagen blijft in deze browser bewaard, zodat het er nog is
+  // als de pagina tussendoor verdwijnt (tabblad gesloten, Home Assistant opnieuw verbonden).
+  draftKey() { return 'robotkaart-concept-' + this._c.entity + '-' + this.S.mapId; }
+  draftSave() {
+    const S = this.S; if (S.loading || S.saving || S.err || !S.mapId) return;
+    try {
+      if (!this.pendN()) { localStorage.removeItem(this.draftKey()); return; }
+      localStorage.setItem(this.draftKey(), JSON.stringify({ t: Date.now(), zones: this.pending().map(z => ({ id: z.id, type: z.type, s: z.s, sub: z.sub, del: z.del, orig: z.orig })), outl: this.wallsChanged() ? S.outl : null }));
+    } catch (e) { /* opslag vol of uitgeschakeld: dan geen concept */ }
+  }
+  draftDrop() { try { localStorage.removeItem(this.draftKey()); } catch (e) { /* idem */ } }
+  draftApply() {
+    const S = this.S; let d; try { d = JSON.parse(localStorage.getItem(this.draftKey())); } catch (e) { d = null; }
+    if (!d || !Array.isArray(d.zones)) { this.draftDrop(); return; }
+    let done = 0, lost = 0;
+    for (const e of d.zones) {
+      // alleen wat nog past bij wat de robot nu heeft; de rest vervalt
+      if (!e || !LAYERS[e.type]?.edit || !e.s || !['rect', 'circle', 'line', 'poly'].includes(e.s.shape) || !Array.isArray(e.orig)) { lost++; continue; }
+      if (e.id == null) { const n = ++S.n; S.zones.push({ key: 'n' + n, n, id: null, type: e.type, orig: [], del: false, sub: e.type === 'ct' ? String(e.sub ?? '1') : null, sub0: null, s: e.s }); done++; continue; }
+      const z = S.zones.find(q => q.type === e.type && q.id === e.id);
+      if (!z || !samePts(z.orig, e.orig)) { lost++; continue; }
+      z.s = e.s; z.del = !!e.del; if (z.type === 'ct' && e.sub != null) z.sub = String(e.sub); done++;
+    }
+    if (d.outl) { if (S.outl0 && sameShape(d.outl, S.outl0)) { S.outl = cloneRooms(d.outl); done++; } else lost++; }
+    if (!done && !lost) { this.draftDrop(); return; }
+    const when = new Date(d.t || Date.now()).toLocaleString('nl-NL', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+    S.msg = { ok: done > 0, t: (done ? 'Je niet-opgeslagen wijzigingen van ' + when + ' zijn teruggehaald. Sla ze op of gooi ze weg.' : 'Je niet-opgeslagen wijzigingen van ' + when + ' zijn vervallen: de robot heeft intussen iets anders.') + (done && lost ? ' ' + (lost === 1 ? '1 wijziging is vervallen' : lost + ' wijzigingen zijn vervallen') + ' omdat de robot daar intussen iets anders heeft.' : '') };
+    if (!done) this.draftDrop();
   }
   prevKey() { return 'robotkaart-vorige-' + this._c.entity + '-' + this.S.mapId; }
   prev() { try { const p = JSON.parse(localStorage.getItem(this.prevKey())); return p && Array.isArray(p.zones) ? p : null; } catch (e) { return null; } }
@@ -589,7 +623,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       else if (todo.length) extra = await this.autoWalls();
       S.msg = { ok: true, t: (done === 1 ? '1 wijziging opgeslagen op de robot.' : done + ' wijzigingen opgeslagen op de robot.') + extra };
     } catch (e) { S.msg = { ok: false, t: 'Opslaan is na ' + done + ' van ' + total + ' gestopt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
-    S.saving = false; S.sel = null; await this.load(true);
+    S.saving = false; S.sel = null; this.draftDrop(); await this.load(true);
   }
   // na een wijziging van zones zet de robot de muren terug naar zijn eigen meting; zet dan de bewaarde terug
   async autoWalls() {
@@ -618,7 +652,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       localStorage.removeItem(this.prevKey());
       S.msg = { ok: true, t: 'Vorige stand teruggezet.' + await this.autoWalls() };
     } catch (e) { S.msg = { ok: false, t: 'Terugzetten is mislukt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
-    S.saving = false; S.sel = null; await this.load(true);
+    S.saving = false; S.sel = null; this.draftDrop(); await this.load(true);
   }
 }
 if (!customElements.get('robot-kaart-card')) customElements.define('robot-kaart-card', RobotKaartCard);
