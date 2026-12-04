@@ -68,3 +68,18 @@ export function sameShape(a, b) {
 export function sameRooms(a, b) {
   return sameShape(a, b) && a.every((r, i) => r.points.every((p, j) => p[0] === b[i].points[j][0] && p[1] === b[i].points[j][1]));
 }
+
+// Wat er getekend wordt: elk randstuk apart. 'wall' = muur, 'door' = opening in een muur
+// (open stuk met aan beide kanten muur in dezelfde lijn), 'split' = grens tussen twee kamers zonder muur.
+export function wallSegs(rooms) {
+  const out = [], seen = new Set();
+  for (const r of rooms) { const P = r.points, n = P.length;
+    const axis = j => { const a = P[(j + n - 1) % n], b = P[j]; return a[0] === b[0] ? 'x' : a[1] === b[1] ? 'y' : 'd'; };
+    const open = j => String(P[j][2]).startsWith('3');
+    for (let j = 0; j < n; j++) { const a = P[(j + n - 1) % n], b = P[j]; if (a[0] === b[0] && a[1] === b[1]) continue;
+      const ax = axis(j), pj = (j + n - 1) % n, nj = (j + 1) % n;
+      const type = !open(j) ? 'wall' : ax !== 'd' && axis(pj) === ax && axis(nj) === ax && !open(pj) && !open(nj) ? 'door' : 'split';
+      const k = [a[0] + ',' + a[1], b[0] + ',' + b[1]].sort().join('|') + type; if (seen.has(k)) continue; seen.add(k);
+      out.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1], type }); } }
+  return out;
+}

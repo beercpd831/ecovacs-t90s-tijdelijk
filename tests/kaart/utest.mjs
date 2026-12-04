@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { wallsOf, moveWall, snapWall, sameShape, sameRooms, WALL_MIN } from '../../custom_components/ecovacs/www/robotkaart-muren.js';
+import { wallsOf, wallSegs, moveWall, snapWall, sameShape, sameRooms, WALL_MIN } from '../../custom_components/ecovacs/www/robotkaart-muren.js';
 
 const parse = t => ({ key: t.split(';')[0], points: t.split(';').slice(1).map(p => { const [x, y, k] = p.split(','); return [+x, +y, k]; }) });
 // wat de robot op 2026-12-04 11:28 teruggaf: woonkamer, gang (met toilethap), keuken, toilet
@@ -58,4 +58,12 @@ const k = R(); k[0].points[0][2] = '1'; assert.ok(!sameShape(R(), k));
 const q = R(); q[1].points.pop(); assert.ok(!sameShape(R(), q));
 assert.ok(sameRooms(R(), R()) && !sameRooms(R(), moveWall(R(), wall(R(), 'x', 2825), 3000)));
 assert.ok(!sameShape(R(), null) && !sameShape(R(), [{ key: '0' }]));
+// tekenen: deuren open, splitslijnen apart, gedeelde randen één keer
+const G = wallSegs(R()), has = (x1, y1, x2, y2, type) => G.some(g => g.type === type && ((g.x1 === x1 && g.y1 === y1 && g.x2 === x2 && g.y2 === y2) || (g.x1 === x2 && g.y1 === y2 && g.x2 === x1 && g.y2 === y1)));
+assert.ok(has(2825, 3625, 2825, 2775, 'door'));                 // deur gang/keuken
+assert.ok(has(2825, 6075, 2825, 3625, 'wall') && has(2825, 2775, 2825, 1325, 'wall'));
+assert.ok(has(-425, 475, 7975, 475, 'split'));                  // splitslijn woonkamer/keuken
+assert.ok(has(525, 4375, 525, 5825, 'split'));                  // toilet zoals de robot het na splitsen tekent: geen muren
+assert.equal(G.filter(g => g.type === 'door').length, 1);       // de deur zit in twee kamers maar wordt één keer geteld
+assert.equal(G.filter(g => g.x1 === 2825 && g.x2 === 2825 && Math.min(g.y1, g.y2) === 2775).length, 1);
 console.log('utest ok');
