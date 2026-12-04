@@ -20,6 +20,8 @@ class EcovacsService(StrEnum):
     GET_MAP_ZONES = "get_map_zones"
     SET_MAP_ZONE = "set_map_zone"
     DELETE_MAP_ZONE = "delete_map_zone"
+    GET_MAP_OUTLINES = "get_map_outlines"
+    SET_MAP_OUTLINES = "set_map_outlines"
 
 
 @callback
@@ -96,5 +98,36 @@ def async_setup_services(hass: HomeAssistant) -> None:
             },
         ),
         func="async_delete_map_zone",
+        supports_response=SupportsResponse.ONLY,
+    )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        EcovacsService.GET_MAP_OUTLINES,
+        entity_domain=VACUUM_DOMAIN,
+        schema=None,
+        func="async_get_map_outlines",
+        supports_response=SupportsResponse.ONLY,
+    )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        EcovacsService.SET_MAP_OUTLINES,
+        entity_domain=VACUUM_DOMAIN,
+        schema=cv.make_entity_service_schema(
+            {
+                probatio.Required("rooms"): probatio.All(
+                    [
+                        {
+                            probatio.Required("key"): cv.string,
+                            probatio.Required("points"): [list],
+                        }
+                    ],
+                    probatio.Length(min=1, max=32),
+                ),
+                probatio.Optional("map_id"): cv.string,
+            },
+        ),
+        func="async_set_map_outlines",
         supports_response=SupportsResponse.ONLY,
     )

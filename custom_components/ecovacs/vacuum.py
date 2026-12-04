@@ -206,6 +206,8 @@ class EcovacsLegacyVacuum(EcovacsLegacyEntity, StateVacuumEntity):
     async_get_map_zones = _async_not_supported
     async_set_map_zone = _async_not_supported
     async_delete_map_zone = _async_not_supported
+    async_get_map_outlines = _async_not_supported
+    async_set_map_outlines = _async_not_supported
 
 
 _STATE_TO_VACUUM_STATE = {
@@ -628,3 +630,32 @@ def _split_composite_id(composite_id: str) -> tuple[str, str]:
     """Split a composite ID into its components."""
     map_id, _, segment_id = composite_id.partition(_SEGMENTS_SEPARATOR)
     return map_id, segment_id
+
+    async def async_get_map_outlines(self) -> dict[str, Any]:
+        """Return the room outlines ("walls") of the current map, in millimetres."""
+        if not (map_id := (await self._async_map_positions()).get("mid")):
+            raise HomeAssistantError("The device did not report a map id")
+        body = _map_editor.response_body(
+            await self.async_raw_command(
+                _map_editor.CMD_GET_INFO,
+                {"mid": map_id, "type": _map_editor.OUTLINE_TYPE},
+            ),
+            _map_editor.CMD_GET_INFO,
+        )
+        info = (body.get("data") or {}).get("info")
+        return {
+            "map_id": map_id,
+            "rooms": _map_editor.parse_outlines(info) if info else [],
+        }
+
+    async def async_set_map_outlines(
+        self, rooms: list[dict[str, Any]], map_id: str | None = None
+    ) -> dict[str, Any]:
+        """Replace the outlines of all rooms."""
+        if map_id is None:
+            map_id = (await self._async_map_positions()).get("mid")
+        params = _map_editor.build_outline_params(map_id, rooms)
+        return _map_editor.response_body(
+            await self.async_raw_command(_map_editor.CMD_SET_INFO, params),
+            _map_editor.CMD_SET_INFO,
+        )

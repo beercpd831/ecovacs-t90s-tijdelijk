@@ -17,6 +17,7 @@ Shapes, as the app sends them:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from deebot_client.rs.util import decompress_base64_data
@@ -32,6 +33,74 @@ _LEADING_FIELDS = {"vw": 2, "mw": 2, "na": 2, "ct": 3, "gd": 4}
 EDITABLE_TYPES = ("vw", "mw", "ct")
 CARPET_SUBTYPES = ("0", "1", "2", "3")
 DEFAULT_TYPES = ("vw", "mw", "ct")
+
+
+CMD_GET_INFO = "getMapInfo_V2"
+CMD_SET_INFO = "setMapInfo_V2"
+# Room outlines ("walls"): getMapInfo_V2 {mid, type "1"} -> info = base64 + zstd of
+# [["1", "<key>;x,y,<kind>;x,y,<kind>;...", ...]], one text per room, millimetres.
+# <kind> belongs to the edge that ends in that point: 1 outer wall, 2 wall
+# between two rooms, 3-1-0 open boundary (door or split line).
+# Write: setMapInfo_V2 {mid, type "1", info: ["1", "<room>", ...]}, always all rooms.
+OUTLINE_TYPE = "1"
+_OUTLINE_KIND = re.compile(r"^\d+(-\d+)*$")
+_OUTLINE_KEY = re.compile(r"^\d+$")
+
+
+def parse_outline_texts(texts: list[Any]) -> list[dict[str, Any]]:
+    """Turn the per-room outline texts into [{key, points: [[x, y, kind]]}]."""
+    rooms: list[dict[str, Any]] = []
+    for text in texts:
+        key, *parts = str(text).split(";")
+        try:
+            points = [
+                [int(x), int(y), kind]
+                for x, y, kind in (part.split(",") for part in parts)
+            ]
+        except ValueError as err:
+            raise HomeAssistantError(f"Unexpected outline data: {text}") from err
+        rooms.append({"key": key, "points": points})
+    return rooms
+
+
+def parse_outlines(value: str) -> list[dict[str, Any]]:
+    """Decode the compressed info string of a getMapInfo_V2 type 1 response."""
+    data = orjson.loads(decompress_base64_data(value))
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], list):
+        data = data[0]
+    if not isinstance(data, list) or not data:
+        raise HomeAssistantError("Unexpected outline data")
+    return parse_outline_texts(data[1:])
+
+
+def build_outline_params(map_id: str, rooms: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the setMapInfo_V2 parameters that replace all room outlines."""
+    if not map_id:
+        raise HomeAssistantError("No map id")
+    if not rooms:
+        raise HomeAssistantError("No rooms given")
+    texts: list[str] = []
+    keys: set[str] = set()
+    for room in rooms:
+        key = str(room.get("key", ""))
+        points = room.get("points") or []
+        if not _OUTLINE_KEY.match(key) or key in keys:
+            raise HomeAssistantError(f"Invalid or repeated room key: {key!r}")
+        keys.add(key)
+        if len(points) < 3:
+            raise HomeAssistantError(f"Room {key} needs at least three points")
+        parts = [key]
+        for point in points:
+            if len(point) != 3:
+                raise HomeAssistantError(f"Room {key}: a point is [x, y, kind]")
+            x, y, kind = point
+            if not _OUTLINE_KIND.match(str(kind)):
+                raise HomeAssistantError(f"Room {key}: invalid kind {kind!r}")
+            if float(x) != int(x) or float(y) != int(y):
+                raise HomeAssistantError(f"Room {key}: coordinates must be whole mm")
+            parts.append(f"{int(x)},{int(y)},{kind}")
+        texts.append(";".join(parts))
+    return {"mid": str(map_id), "type": OUTLINE_TYPE, "info": [OUTLINE_TYPE, *texts]}
 
 
 def decode_subsets(value: str) -> list[list[Any]]:

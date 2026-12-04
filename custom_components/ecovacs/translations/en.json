@@ -506,6 +506,24 @@
           "description": "Map to edit. Default: the current map."
         }
       }
+    },
+    "get_map_outlines": {
+      "name": "Get map outlines",
+      "description": "Returns the room outlines (walls) of the current map: per room a list of [x, y, kind] points in millimetres."
+    },
+    "set_map_outlines": {
+      "name": "Set map outlines",
+      "description": "Replaces the outlines (walls) of all rooms of the map.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "All rooms as returned by get_map_outlines: [{key, points: [[x, y, kind], ...]}, ...]."
+        },
+        "map_id": {
+          "name": "Map ID",
+          "description": "Map to edit. Default: the current map."
+        }
+      }
     }
   }
 }

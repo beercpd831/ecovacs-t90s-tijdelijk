@@ -11,20 +11,22 @@ Tijdelijke custom integratie voor Home Assistant met domein `ecovacs`. Zolang hi
 | Inloggen faalt met "Onverwachte fout" (`1013`, daarna `sendEmailVerifyCode` → `0003`) | [home-assistant/core#194725](https://github.com/home-assistant/core/issues/194725) | [DeebotUniverse/client.py PR #1920](https://github.com/DeebotUniverse/client.py/pull/1920): login via `v2/user/login2`, verificatie per e-mailcode |
 | DEEBOT T90S PRO OMNI (EU-klasse `298z64`) wordt niet herkend | deebot-client 18.7.0 kent de klasse niet | [DeebotUniverse/client.py PR #2012](https://github.com/DeebotUniverse/client.py/pull/2012) |
 
-Daarnaast vier extra acties voor het bewerken van de kaart:
+Daarnaast zes extra acties voor het bewerken van de kaart:
 
 | Actie | Doet |
 | --- | --- |
 | `ecovacs.get_map_zones` | Geeft de zones van de huidige kaart terug (no-go `vw`, no-mop `mw`, tapijt `ct`) met hoekpunten in millimeters, plus de positie van laadstation en robot |
 | `ecovacs.set_map_zone` | Voegt een no-go-zone, no-mop-zone of tapijt toe, of wijzigt er een als `zone_id` is meegegeven. Bij een tapijt hoort `subtype`: 0 zoals op de vloer, 1 alleen vacuüm, 2 alleen passeren, 3 geen toegang |
 | `ecovacs.delete_map_zone` | Verwijdert een no-go-zone, no-mop-zone of tapijt |
+| `ecovacs.get_map_outlines` | Geeft de kameromtrekken ("muren") van de huidige kaart: per kamer een lijst `[x, y, soort]` in millimeters |
+| `ecovacs.set_map_outlines` | Vervangt de omtrekken van alle kamers (zo verplaats je muren) |
 | `ecovacs.raw_command` | Stuurt een willekeurig commando naar de robot en geeft het ruwe antwoord terug |
 
 Het protocol (`getMapSet_V2` / `setMapSet_V2`) is afgekeken van de Ecovacs-app; zie `custom_components/ecovacs/_map_editor.py`.
 
 ## Dashboardkaart: no-go-zones en tapijten op maat
 
-De integratie levert een dashboardkaart mee (`custom_components/ecovacs/www/robotkaart.js`), bereikbaar op `/ecovacs_tijdelijk/robotkaart.js`. Daarmee versleep je no-go-zones op de plattegrond of vul je positie en afmeting in centimeters in, gemeten vanaf een zelf gekozen nulpunt. Rechthoek, lijn en rond (rond wordt een veelhoek van 16 punten; de Ecovacs-app toont zo'n zone niet). Tapijten kunnen rechthoekig of rond zijn en krijgen een van de vier keuzes uit de app (geen toegang, alleen vacuüm, alleen passeren, zoals op de vloer). De robot verandert pas bij "Opslaan naar robot". Heeft de robot meer kaarten, dan bewerk je de kaart die hij op dat moment gebruikt; het nulpunt wordt per kaart bewaard.
+De integratie levert een dashboardkaart mee (`custom_components/ecovacs/www/robotkaart.js`), bereikbaar op `/ecovacs_tijdelijk/robotkaart.js`. Daarmee versleep je no-go-zones op de plattegrond of vul je positie en afmeting in centimeters in, gemeten vanaf een zelf gekozen nulpunt. Rechthoek, lijn en rond (rond wordt een veelhoek van 16 punten; de Ecovacs-app toont zo'n zone niet). Tapijten kunnen rechthoekig of rond zijn en krijgen een van de vier keuzes uit de app (geen toegang, alleen vacuüm, alleen passeren, zoals op de vloer). Muren (de randen van de kamers) kun je haaks verslepen of op maat zetten; ze klikken vast op 5 cm en op de lijn van andere muren. Omdat de robot muren terugzet naar zijn eigen meting zodra je zones of kamers wijzigt, kun je een stand bewaren en (automatisch) terugzetten. De robot verandert pas bij "Opslaan naar robot". Heeft de robot meer kaarten, dan bewerk je de kaart die hij op dat moment gebruikt; het nulpunt wordt per kaart bewaard.
 
 De kaart gebruikt de huisstijl van deze installatie en laadt daarvoor `/local/tb/common.js?v=4`; zonder dat bestand werkt hij niet.
 

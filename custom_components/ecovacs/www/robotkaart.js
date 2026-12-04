@@ -1,8 +1,9 @@
 // Robotkaart: no-go-zones van de Ecovacs-robot bekijken en op maat bewerken.
 // Stijl: /config/www/tb/STIJL.md (common.js levert kleuren, typografie en Base).
 // Nodig: de tijdelijke Ecovacs-integratie met de acties ecovacs.get_map_zones,
-// ecovacs.set_map_zone en ecovacs.delete_map_zone.
+// ecovacs.set_map_zone, ecovacs.delete_map_zone, ecovacs.get_map_outlines en ecovacs.set_map_outlines.
 import '/local/tb/common.js?v=4';
+import { wallsOf, moveWall, snapWall, wallRange, sameShape, sameRooms } from './robotkaart-muren.js?v=7';
 
 const TB = window.__TB;
 const MM = 50;            // millimeters per eenheid in de kaart-SVG van de integratie
@@ -28,6 +29,7 @@ const ROOMS = ['Kamer', 'Woonkamer', 'Eetkamer', 'Slaapkamer', 'Studeerkamer', '
 const nl = (v, d = 1) => v.toLocaleString('nl-NL', { minimumFractionDigits: d, maximumFractionDigits: d });
 const parseNl = s => { const v = parseFloat(String(s).trim().replace(/\s/g, '').replace(',', '.')); return Number.isFinite(v) ? v : null; };
 const snap = v => Math.round(v / SNAP) * SNAP;
+const cloneRooms = rooms => rooms.map(r => ({ key: r.key, points: r.points.map(q => [q[0], q[1], q[2]]) }));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // ---- vormen -------------------------------------------------------------
@@ -121,6 +123,11 @@ const CSS = `
 .map .zone.del .shp{fill:none;stroke-dasharray:4 4;opacity:.6}
 .map .zone.ro .shp{cursor:default;fill:rgba(110,168,254,.16);stroke:var(--grid)}
 .map .zone text{fill:var(--fg);text-anchor:middle;dominant-baseline:central;pointer-events:none;font-weight:600}
+.map .wall{stroke:#16202a;stroke-width:3;stroke-linecap:round;vector-effect:non-scaling-stroke;fill:none;pointer-events:none}
+.map .wall.open{stroke-width:2;stroke-dasharray:5 5}
+.map .wall.sel{stroke:#0B57D0;stroke-width:6}
+.map .hitw{stroke:transparent;stroke-width:44;vector-effect:non-scaling-stroke;touch-action:none}
+.map.walls .zone{pointer-events:none;opacity:.45}
 .map .hit{fill:transparent;touch-action:none;cursor:nwse-resize}
 .map .hnd{fill:var(--bg);stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;pointer-events:none}
 .map .org{stroke:var(--fg);stroke-width:2;vector-effect:non-scaling-stroke;fill:none}
@@ -162,7 +169,7 @@ class RobotKaartCard extends TB.Base {
   setConfig(c) {
     if (!c || !c.entity) throw new Error('Geef entity op (de vacuum-entiteit van de robot)');
     this._c = { map: c.entity.replace(/^vacuum\./, 'image.') + '_map', ...c };
-    this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0 };
+    this.S = { loading: true, zones: [], sel: null, pick: false, corners: [], n: 0, wmode: false, wsel: null, outl: null, outl0: null, wsaved: null, wauto: false };
   }
   // Base hertekent elke 10 s; hier niet, want dat breekt slepen en typen af
   set hass(h) { this._h = h; if (!this._started) { this._started = true; this._draw(); this.load(); } else this.chips(); }
@@ -180,10 +187,14 @@ class RobotKaartCard extends TB.Base {
     const S = this.S;
     S.loading = true; S.err = null; if (!keepMsg) S.msg = null; this._draw();
     try {
-      const [data] = await Promise.all([this.call('get_map_zones', { types: [...Object.keys(LAYERS), 'ar'] }), this.loadMaps()]);
+      const [data, outl] = await Promise.all([this.call('get_map_zones', { types: [...Object.keys(LAYERS), 'ar'] }), this.call('get_map_outlines').catch(() => null), this.loadMaps()]);
       // de robot kan meer kaarten hebben (verdiepingen): alles hieronder hoort bij de kaart die hij nu gebruikt
-      if (S.mapId !== data.map_id) { S.origin = null; if (S.mapUrl) URL.revokeObjectURL(S.mapUrl); S.mapUrl = null; S.vb = null; S.sel = null; }
+      if (S.mapId !== data.map_id) { S.origin = null; if (S.mapUrl) URL.revokeObjectURL(S.mapUrl); S.mapUrl = null; S.vb = null; S.sel = null; S.wsel = null; S.wsaved = null; S.wauto = false; }
       S.mapId = data.map_id;
+      // kameromtrekken ('muren'); ontbreken ze, dan doet alleen dat onderdeel niet mee
+      const ok = outl && String(outl.map_id) === String(data.map_id) && Array.isArray(outl.rooms) && outl.rooms.length;
+      S.outl0 = ok ? outl.rooms : null; S.outl = ok ? cloneRooms(outl.rooms) : null;
+      if (S.outl && !wallsOf(S.outl).some(w => w.id === S.wsel)) S.wsel = null;
       await Promise.all([S.mapUrl ? null : this.loadMap(), S.origin ? null : this.loadPrefs()]);
       S.dock = Array.isArray(data.dock) ? data.dock[0] : data.dock;
       S.robot = data.robot;
@@ -219,13 +230,15 @@ class RobotKaartCard extends TB.Base {
     catch (e) { this.S.maps = this.S.maps || []; }
   }
   mapName() { const S = this.S, m = (S.maps || []).find(q => q.id === String(S.mapId)), i = (S.maps || []).indexOf(m); return m ? (m.name || 'Kaart ' + (i + 1)) : 'Kaart ' + (S.mapId || ''); }
-  // het nulpunt wordt per kaart bewaard: { <entity>: { maps: { <kaart-id>: nulpunt } } }
+  // per kaart bewaard: { <entity>: { maps: { <kaart-id>: { nulpunt, walls: bewaarde muren, autoWalls } } } }
   async loadPrefs() {
-    try { const r = await this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }); const e = r?.value?.[this._c.entity], o = e?.maps?.[this.S.mapId]; if (o && Number.isFinite(o.x) && Number.isFinite(o.y)) this.S.origin = o; }
+    try { const r = await this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }); const e = r?.value?.[this._c.entity], o = e?.maps?.[this.S.mapId]; if (o && Number.isFinite(o.x) && Number.isFinite(o.y)) this.S.origin = { x: o.x, y: o.y, dx: o.dx < 0 ? -1 : 1, dy: o.dy < 0 ? -1 : 1 };
+      // bewaarde muren horen bij dezelfde kaart
+      this.S.wsaved = o?.walls && Array.isArray(o.walls.rooms) ? o.walls : null; this.S.wauto = !!o?.autoWalls; }
     catch (e) { /* geen voorkeur opgeslagen */ }
   }
   savePrefs() {
-    const id = this.S.mapId, o = this.S.origin;
+    const S = this.S, id = S.mapId, o = { ...S.origin, ...(S.wsaved ? { walls: S.wsaved } : {}), autoWalls: !!S.wauto };
     this._h.connection.sendMessagePromise({ type: 'frontend/get_user_data', key: 'robotkaart' }).catch(() => null).then(r => { const v = r?.value || {}, e = v[this._c.entity] || {};
       return this._h.connection.sendMessagePromise({ type: 'frontend/set_user_data', key: 'robotkaart', value: { ...v, [this._c.entity]: { maps: { ...(e.maps || {}), [id]: o } } } }); }).catch(() => null);
   }
@@ -268,6 +281,15 @@ class RobotKaartCard extends TB.Base {
   }
   changed(z) { if (!LAYERS[z.type].edit) return false; return z.del ? z.id != null : z.id == null || z.sub !== z.sub0 || !samePts(pointsFromShape(z.s, z.type), z.orig); }
   pending() { return this.S.zones.filter(z => this.changed(z)); }
+  wallsChanged() { const S = this.S; return !!(S.outl && S.outl0 && !sameRooms(S.outl, S.outl0)); }
+  pendN() { return this.pending().length + (this.wallsChanged() ? 1 : 0); }
+  // positie van een muur in cm vanaf het nulpunt, en terug
+  wallPos(w) { const o = this.S.origin; return w.axis === 'x' ? o.dx * (w.at - o.x) / 10 : o.dy * (w.at - o.y) / 10; }
+  wallMm(w, cm) { const o = this.S.origin; return Math.round(w.axis === 'x' ? o.x + o.dx * cm * 10 : o.y + o.dy * cm * 10); }
+  wallSel() { const S = this.S; return S.outl && S.wsel ? wallsOf(S.outl).find(w => w.id === S.wsel) : null; }
+  // dezelfde muur terugvinden nadat hij verschoven is
+  wallAfter(w, at) { const q = wallsOf(this.S.outl).find(v => v.axis === w.axis && v.at === at && v.from <= w.from && v.to >= w.to); return q ? q.id : null; }
+  wallsFit() { const S = this.S; return !!(S.wsaved && S.outl0 && sameShape(S.wsaved.rooms, S.outl0)); }
   label(z) { return z.id != null ? LAYERS[z.type].name + ' ' + z.id : LAYERS[z.type].nw + ' ' + z.n; }
   status(z) { if (z.del) return 'wordt verwijderd'; const c = this.changed(z); return (c ? (z.id == null ? 'nieuw · ' : 'gewijzigd · ') : '') + (z.type === 'ct' ? carpetName(z.sub).toLowerCase() + ' · ' : '') + this.size(z); }
   size(z) { const s = z.s, b = bbox(s); if (s.shape === 'line') return 'lijn ' + nl(Math.hypot(s.x2 - s.x1, s.y2 - s.y1) / 10, 0) + ' cm'; return s.shape === 'circle' ? 'rond ' + nl(s.r / 5, 0) + ' cm' : nl((b.x2 - b.x1) / 10, 0) + ' × ' + nl((b.y2 - b.y1) / 10, 0) + ' cm'; }
@@ -298,8 +320,13 @@ class RobotKaartCard extends TB.Base {
       if (z.type === 'ct') (sel ? carpetsTop : carpets).push(g); else out.push(g);
     }
     out.unshift(...carpets, ...carpetsTop);
+    // muren: zichtbaar tijdens het verplaatsen en zolang er een wijziging klaarstaat
+    if (S.outl && (S.wmode || this.wallsChanged())) for (const w of wallsOf(S.outl)) {
+      const X = w.axis === 'x', c = `x1="${(X ? w.at : w.from) / MM}" y1="${-(X ? w.from : w.at) / MM}" x2="${(X ? w.at : w.to) / MM}" y2="${-(X ? w.to : w.at) / MM}"`;
+      out.push(`<line class="wall${w.open ? ' open' : ''}${w.id === S.wsel ? ' sel' : ''}" ${c}/>` + (S.wmode ? `<line class="hitw" data-wall="${w.id}" style="cursor:${X ? 'ew' : 'ns'}-resize" ${c}/>` : ''));
+    }
     const z = S.zones.find(q => q.key === S.sel);
-    if (z && !z.del && !S.pick) for (const [h, x, y] of this.handles(z))
+    if (z && !z.del && !S.pick && !S.wmode) for (const [h, x, y] of this.handles(z))
       out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
     if (o) { const a = 14 * upp, x = o.x / MM, y = -o.y / MM;
       out.push(`<path class="org" d="M${x} ${y}h${o.dx * a * 2}M${x} ${y}v${-o.dy * a * 2}"/><circle class="orgdot" cx="${x}" cy="${y}" r="${4 * upp}"/>`); }
@@ -330,7 +357,7 @@ class RobotKaartCard extends TB.Base {
 <span><i class="o" style="background:var(--fg)"></i>laadstation</span>
 <span><i class="o" style="border:1.5px dashed var(--fg);border-radius:50%"></i>robot</span>
 <span>✛ nulpunt</span></div></div>
-<svg class="map${S.pick ? ' pick' : ''}" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" style="--fs:${11 * upp}px" role="img" aria-label="Plattegrond met zones">
+<svg class="map${S.pick ? ' pick' : ''}${S.wmode ? ' walls' : ''}" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" style="--fs:${11 * upp}px" role="img" aria-label="Plattegrond met zones">
 <image href="${S.mapUrl}" x="${i.x}" y="${i.y}" width="${i.w}" height="${i.h}"/>
 <g id="grid">${this.grid()}</g>
 ${(S.rooms || []).map(r => `<text class="room" x="${r.x / MM}" y="${-r.y / MM}">${esc(r.name)}</text>`).join('')}
@@ -338,11 +365,29 @@ ${S.dock ? `<rect class="dock" x="${S.dock.x / MM - 4 * upp}" y="${-S.dock.y / M
 ${S.robot ? `<circle class="bot" cx="${S.robot.x / MM}" cy="${-S.robot.y / MM}" r="${ROBOT_R / MM}"/>` : ''}
 <g id="dyn">${this.dyn()}</g></svg>
 ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())}, de kaart die de robot nu gebruikt. Een andere kaart bewerk je door er in de Ecovacs-app naar te wisselen en hier opnieuw op te halen.</div>` : ''}
-<div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : 'Sleep een zone, tapijt of hoekpunt, of vul de maten in.'}</div></div>`;
+<div class="sub read num" id="read">${S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : S.loading ? 'Bezig…' : this.hint()}</div></div>`;
     return `<style>${CSS}</style>${head}<div class="cols">${map}<div class="side" id="side">${this.side()}</div></div>`;
   }
+  hint() { return this.S.wmode ? 'Sleep een muur haaks op zichzelf, of tik hem aan en vul de positie in.' : 'Sleep een zone, tapijt of hoekpunt, of vul de maten in.'; }
+  wallCard() {
+    const S = this.S, busy = S.loading || S.saving;
+    if (!S.outl) return `<div class="card"><span class="lbl">Muren</span><div class="sub">De robot geeft van deze kaart geen kameromtrekken, dus muren verplaatsen kan hier niet.</div></div>`;
+    const w = this.wallSel(), wch = this.wallsChanged(), fit = this.wallsFit(), same = fit && sameRooms(S.wsaved.rooms, S.outl);
+    const when = S.wsaved ? new Date(S.wsaved.t).toLocaleString('nl-NL', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+    return `<div class="card"><span class="lbl">Muren</span>
+<div class="sub">${S.wmode ? 'Sleep een muur haaks op zichzelf, of tik hem aan en vul de positie in. Zones en tapijten staan zolang vast.' : 'Muren zijn de randen van de kamers op de kaart van de robot.'}</div>
+<div class="btns"><button class="on" data-a="wmode" aria-pressed="${S.wmode}" ${busy ? 'disabled' : ''}>${S.wmode ? 'Klaar met muren' : 'Muren verplaatsen'}</button></div>
+${S.wmode && w ? `<div class="grp"><span class="lbl">${w.open ? 'Open grens' : 'Muur'} ${w.axis === 'x' ? 'verticaal' : 'horizontaal'} · ${nl((w.to - w.from) / 10, 0)} cm lang</span>
+<div class="form"><label class="fld"><span>Positie ${w.axis === 'x' ? 'X' : 'Y'} (cm)</span><input data-wf="pos" inputmode="decimal" autocomplete="off" value="${nl(this.wallPos(w))}"></label></div>
+<div class="msg err" id="werr" hidden></div>${w.open ? '<div class="sub">Dit is een open grens tussen twee kamers (deur of splitslijn), geen muur.</div>' : ''}</div>` : ''}
+<div class="grp"><span class="lbl">Bewaarde muren</span>
+<div class="sub">${S.wsaved ? 'Bewaard op ' + esc(when) + '.' + (fit ? (same ? ' De kaart staat nu zo.' : '') : ' De kamers zijn sindsdien veranderd, dus deze stand past niet meer. Bewaar de muren opnieuw.') : 'Nog niets bewaard. De robot zet muren terug naar zijn eigen meting als je zones of kamers wijzigt.'}</div>
+<div class="btns"><button class="on" data-a="wsave" ${busy || wch ? 'disabled' : ''}>Muren bewaren</button>${S.wsaved ? `<button class="on" data-a="wrestore" ${busy || !fit || same ? 'disabled' : ''}>Bewaarde muren terugzetten</button>` : ''}</div>
+${wch ? '<div class="sub">Sla de wijziging eerst op; daarna kun je de muren bewaren.</div>' : ''}
+${S.wsaved ? `<div class="btns"><button class="on" data-a="wauto" aria-pressed="${S.wauto}">Na elke opslag terugzetten: ${S.wauto ? 'aan' : 'uit'}</button></div>` : ''}</div></div>`;
+  }
   side() {
-    const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), pend = this.pending().length, busy = S.loading || S.saving;
+    const S = this.S, o = S.origin, z = S.zones.find(q => q.key === S.sel), pend = this.pendN(), busy = S.loading || S.saving;
     const rowsFor = t => S.zones.filter(q => q.type === t).map(q => `<button class="${q.key === S.sel ? 'cur' : ''}${q.del ? ' gone' : ''}" data-sel="${q.key}" title="Selecteer ${q.type === 'ct' ? 'dit tapijt' : 'deze zone'}"><span class="nm">${esc(this.label(q))}</span><span class="st num">${esc(this.status(q))}</span></button>`).join('');
     let form = '';
     if (z && !z.del) { const f = this.fields(z), c = z.s.shape === 'circle';
@@ -360,6 +405,7 @@ ${(S.maps || []).length > 1 ? `<div class="sub">Je bewerkt ${esc(this.mapName())
 ${z && z.type === t ? form : ''}</div>`;
     const prev = this.prev();
     return `${Object.keys(LAYERS).filter(t => LAYERS[t].edit).map(layerCard).join('')}
+${this.wallCard()}
 <div class="card"><span class="lbl">Nulpunt</span>
 <div class="sub">Maten tellen vanaf het kruisje op de kaart: X naar ${o.dx > 0 ? 'rechts' : 'links'}, Y naar ${o.dy > 0 ? 'boven' : 'beneden'}.</div>
 <div class="btns"><button class="on" data-a="pick">${S.pick ? 'Kiezen annuleren' : 'Nulpunt kiezen op kaart'}</button><button class="on" data-a="flipx">X omkeren</button><button class="on" data-a="flipy">Y omkeren</button></div></div>
@@ -371,7 +417,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
 <button class="main" data-a="save" ${busy || !pend ? 'disabled' : ''}>${S.saving ? 'Opslaan…' : 'Opslaan naar robot'}</button></div>`;
   }
   chipsHtml() {
-    const S = this.S, st = this._h?.states[this._c.entity], pend = this.S.zones ? this.pending().length : 0;
+    const S = this.S, st = this._h?.states[this._c.entity], pend = this.S.zones ? this.pendN() : 0;
     const T = { docked: ['op laadstation', '--bat'], cleaning: ['maakt schoon', '--grid'], returning: ['rijdt terug', '--grid'], paused: ['gepauzeerd', '--own'], idle: ['staat stil', '--mut'], error: ['storing', '--bad'] }[st?.state] || [st ? st.state : 'onbekend', '--mut'];
     return (S.mapId ? `<span class="chip">${esc(this.mapName())}</span>` : '') + `<span class="chip"><i class="dot" style="background:var(${T[1]})"></i>${esc(T[0])}</span>` +
       (pend ? `<span class="chip"><i class="dot" style="background:var(--own)"></i>${pend} niet opgeslagen</span>` : '');
@@ -403,6 +449,17 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const R = this.shadowRoot;
     R.querySelectorAll('#side [data-a]').forEach(b => { b.onclick = () => this.act(b.dataset.a); });
     R.querySelectorAll('#side [data-sel]').forEach(b => { b.onclick = () => { this.S.sel = b.dataset.sel; this.paint(); }; });
+    R.querySelectorAll('#side input[data-wf]').forEach(inp => {
+      const go = () => { const S = this.S, w = this.wallSel(), v = parseNl(inp.value), err = R.getElementById('werr'); if (!w) return;
+        let m = v == null ? 'Vul een getal in, bijvoorbeeld 120,5.' : null;
+        if (!m) { const to = this.wallMm(w, v), [lo, hi] = wallRange(S.outl, w);
+          if (to < lo || to > hi) { const lim = to < lo ? lo : hi, q = { ...w, at: lim }; m = 'Verder dan ' + nl(this.wallPos(q)) + ' cm kan niet: daar ligt de volgende muur.'; }
+          else { S.outl = moveWall(S.outl, w, to); S.wsel = this.wallAfter(w, to); } }
+        inp.classList.toggle('bad', !!m); if (err) { err.hidden = !m; err.textContent = m ? '⚠ ' + m : ''; }
+        if (m) return; S.msg = null; this.paint(); };
+      inp.onchange = go; inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.onchange = null; go(); } };
+      inp.onfocus = () => inp.select();
+    });
     R.querySelectorAll('#side input[data-f]').forEach(inp => {
       const go = () => { const z = this.S.zones.find(q => q.key === this.S.sel), v = parseNl(inp.value), err = R.getElementById('ferr'); if (!z) return;
         const m = v == null ? 'Vul een getal in, bijvoorbeeld 120,5.' : this.setField(z, inp.dataset.f, v);
@@ -419,12 +476,12 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   syncList() {
     this.shadowRoot.querySelectorAll('#side [data-sel]').forEach(b => { const q = this.S.zones.find(z => z.key === b.dataset.sel); if (!q) return;
       b.querySelector('.st').textContent = this.status(q); });
-    const s = this.shadowRoot.querySelector('#side button.main'), p = this.pending().length; if (s) s.disabled = !p || this.S.loading || this.S.saving;
+    const s = this.shadowRoot.querySelector('#side button.main'), p = this.pendN(); if (s) s.disabled = !p || this.S.loading || this.S.saving;
     this.chips();
   }
   read(ev) {
     const el = this.shadowRoot.getElementById('read'); if (!el) return;
-    if (!ev || this.S.pick) { el.textContent = this.S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : 'Sleep een zone, tapijt of hoekpunt, of vul de maten in.'; return; }
+    if (!ev || this.S.pick) { el.textContent = this.S.pick ? 'Tik op een hoek van een muur, of op een andere plek op de kaart.' : this.hint(); return; }
     const [x, y] = this.pt(ev), [ux, uy] = this.u(x, y); el.textContent = 'Aanwijzer: X ' + nl(ux, 0) + ' · Y ' + nl(uy, 0) + ' cm';
   }
   down(ev) {
@@ -433,6 +490,15 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       const c = t.closest?.('[data-corner]'), p = c ? c.dataset.corner.split(',').map(Number) : [snap(x), snap(y)];
       const cx = (S.vb.x + S.vb.w / 2) * MM, cy = -(S.vb.y + S.vb.h / 2) * MM;
       S.origin = { x: p[0], y: p[1], dx: cx >= p[0] ? 1 : -1, dy: cy >= p[1] ? 1 : -1 }; S.pick = false; this.savePrefs(); this._draw(); return;
+    }
+    if (S.wmode) {
+      const wl = t.closest?.('[data-wall]'), w = wl && S.outl ? wallsOf(S.outl).find(q => q.id === wl.dataset.wall) : null;
+      if (!w) { if (S.wsel) { S.wsel = null; this.paint(); } return; }
+      if (S.wsel !== w.id) { S.wsel = w.id; this.paint(); }
+      if (S.loading || S.saving) return;
+      ev.preventDefault();
+      this._drag = { wall: w, rooms0: S.outl, p0: w.axis === 'x' ? x : y, x0: x, y0: y, moved: false };
+      this.shadowRoot.querySelector('svg.map').setPointerCapture(ev.pointerId); return;
     }
     const h = t.closest?.('[data-h]'), g = t.closest?.('[data-zone]');
     if (!h && !g) { if (S.sel) { S.sel = null; this.paint(); } return; }
@@ -448,6 +514,14 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const [x, y] = this.pt(ev), dx = snap(x - D.x0), dy = snap(y - D.y0), s0 = D.s0;
     if (!D.moved && Math.hypot(x - D.x0, y - D.y0) < 3 * (this._upp || 0.3) * MM) return;
     D.moved = true;
+    if (D.wall) {
+      // muur: alleen haaks op zichzelf, vastklikken op andere muren of het raster vanaf het nulpunt
+      const w = D.wall, S = this.S, [lo, hi] = wallRange(D.rooms0, w);
+      const to = Math.min(hi, Math.max(lo, snapWall(D.rooms0, w, w.at + ((w.axis === 'x' ? x : y) - D.p0), w.axis === 'x' ? S.origin.x : S.origin.y)));
+      S.outl = moveWall(D.rooms0, w, to); S.wsel = this.wallAfter(w, Math.round(to));
+      this.paint(true); const inp = this.shadowRoot.querySelector('#side input[data-wf]'), q = this.wallSel(); if (inp && q) { inp.value = nl(this.wallPos(q)); inp.classList.remove('bad'); }
+      this.syncList(); return;
+    }
     if (!D.h) D.z.s = moveShape(s0, dx, dy);
     else if (D.h === 'a' || D.h === 'b') {
       // een eindpunt van een lijn: het andere blijft liggen
@@ -468,7 +542,11 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     const S = this.S, z = S.zones.find(q => q.key === S.sel);
     if (a !== 'restore') S.sure = false;
     if (a === 'reload') { S.sel = null; S.pick = false; this.load(); return; }
-    if (a === 'pick') { S.pick = !S.pick; this._draw(); return; }
+    if (a === 'wmode') { S.wmode = !S.wmode; S.sel = null; S.wsel = null; S.pick = false; this._draw(); return; }
+    if (a === 'wsave' && S.outl0) { S.wsaved = { t: Date.now(), rooms: cloneRooms(S.outl0) }; this.savePrefs(); S.msg = { ok: true, t: 'Muren bewaard.' }; this.paint(); return; }
+    if (a === 'wrestore' && this.wallsFit()) { S.outl = cloneRooms(S.wsaved.rooms); S.wsel = null; S.msg = null; this.paint(); return; }
+    if (a === 'wauto') { S.wauto = !S.wauto; this.savePrefs(); this.paint(); return; }
+    if (a === 'pick') { S.pick = !S.pick; if (S.pick) { S.wmode = false; S.wsel = null; } this._draw(); return; }
     if (a === 'flipx' || a === 'flipy') { S.origin = { ...S.origin, [a === 'flipx' ? 'dx' : 'dy']: -S.origin[a === 'flipx' ? 'dx' : 'dy'] }; this.savePrefs(); this._draw(); return; }
     if (a.startsWith('add:')) {
       // midden in beeld; een zone een halve meter, een tapijt een meter groot
@@ -487,7 +565,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   prevKey() { return 'robotkaart-vorige-' + this._c.entity + '-' + this.S.mapId; }
   prev() { try { const p = JSON.parse(localStorage.getItem(this.prevKey())); return p && Array.isArray(p.zones) ? p : null; } catch (e) { return null; } }
   async save() {
-    const S = this.S, todo = this.pending(); if (!todo.length || S.saving) return;
+    const S = this.S, todo = this.pending(), wch = this.wallsChanged(), total = todo.length + (wch ? 1 : 0); if (!total || S.saving) return;
     // bewaar wat de robot nu heeft, zodat één stap terug kan
     try { localStorage.setItem(this.prevKey(), JSON.stringify({ t: Date.now(), types: Object.keys(LAYERS).filter(t => LAYERS[t].edit), zones: S.zones.filter(z => z.id != null && LAYERS[z.type].edit).map(z => ({ type: z.type, points: z.orig, sub: z.sub0 })) })); } catch (e) { /* geen opslag */ }
     S.saving = true; S.msg = null; this.paint();
@@ -499,9 +577,24 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       for (const z of todo.filter(q => q.del)) { await this.call('delete_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId }); done++; }
       for (const z of todo.filter(q => !q.del && q.id != null)) { await this.call('set_map_zone', { zone_id: z.id, zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
       for (const z of todo.filter(q => !q.del && q.id == null)) { await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: pointsFromShape(z.s, z.type), ...(z.type === 'ct' ? { subtype: z.sub } : {}) }); done++; }
-      S.msg = { ok: true, t: done === 1 ? '1 wijziging opgeslagen op de robot.' : done + ' wijzigingen opgeslagen op de robot.' };
-    } catch (e) { S.msg = { ok: false, t: 'Opslaan is na ' + done + ' van ' + todo.length + ' gestopt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
+      let extra = '';
+      if (wch) { await this.call('set_map_outlines', { map_id: S.mapId, rooms: S.outl }); done++;
+        // wie muren automatisch laat terugzetten, wil na een eigen wijziging de nieuwe stand bewaren
+        if (S.wsaved && S.wauto) { S.wsaved = { t: Date.now(), rooms: cloneRooms(S.outl) }; this.savePrefs(); } }
+      else if (todo.length) extra = await this.autoWalls();
+      S.msg = { ok: true, t: (done === 1 ? '1 wijziging opgeslagen op de robot.' : done + ' wijzigingen opgeslagen op de robot.') + extra };
+    } catch (e) { S.msg = { ok: false, t: 'Opslaan is na ' + done + ' van ' + total + ' gestopt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
     S.saving = false; S.sel = null; await this.load(true);
+  }
+  // na een wijziging van zones zet de robot de muren terug naar zijn eigen meting; zet dan de bewaarde terug
+  async autoWalls() {
+    const S = this.S; if (!S.wauto || !S.wsaved) return '';
+    const now = await this.call('get_map_outlines');
+    if (String(now.map_id) !== String(S.mapId)) return '';
+    if (!sameShape(now.rooms, S.wsaved.rooms)) return ' De bewaarde muren zijn niet teruggezet: de kamers zijn veranderd. Bewaar de muren opnieuw.';
+    if (sameRooms(now.rooms, S.wsaved.rooms)) return '';
+    await this.call('set_map_outlines', { map_id: S.mapId, rooms: S.wsaved.rooms });
+    return ' De bewaarde muren zijn teruggezet.';
   }
   async restore() {
     const S = this.S, p = this.prev(); if (!p) return;
@@ -518,11 +611,11 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       for (const q of have) if (!keep.has(q)) await this.call('delete_map_zone', { zone_id: q.id, zone_type: q.type, map_id: S.mapId });
       for (const z of todo) await this.call('set_map_zone', { zone_type: z.type, map_id: S.mapId, points: z.points, ...(z.type === 'ct' ? { subtype: z.sub || '1' } : {}) });
       localStorage.removeItem(this.prevKey());
-      S.msg = { ok: true, t: 'Vorige stand teruggezet.' };
+      S.msg = { ok: true, t: 'Vorige stand teruggezet.' + await this.autoWalls() };
     } catch (e) { S.msg = { ok: false, t: 'Terugzetten is mislukt: ' + (e.message || e.code || e) + ' Hieronder staat wat de robot nu heeft.' }; }
     S.saving = false; S.sel = null; await this.load(true);
   }
 }
 if (!customElements.get('robot-kaart-card')) customElements.define('robot-kaart-card', RobotKaartCard);
 window.customCards = window.customCards || [];
-if (!window.customCards.some(c => c.type === 'robot-kaart-card')) window.customCards.push({ type: 'robot-kaart-card', name: 'Robotkaart', description: 'No-go-zones van de Ecovacs-robot op maat bewerken' });
+if (!window.customCards.some(c => c.type === 'robot-kaart-card')) window.customCards.push({ type: 'robot-kaart-card', name: 'Robotkaart', description: 'No-go-zones, tapijten en muren van de Ecovacs-robot op maat bewerken' });

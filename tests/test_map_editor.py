@@ -143,3 +143,53 @@ def test_vacuum_methods_end_to_end_with_fake_device():
     sent.clear()
     asyncio.run(vacuum.EcovacsVacuum.async_delete_map_zone(e, "2"))
     assert sent[-1] == ("setMapSet_V2", {"mid": "24229858", "subsets": [{"type": "vw", "act": "del", "mssid": "2"}]})
+
+
+# --- room outlines ("walls"), captured 2026-12-04 ---------------------------
+OUTLINE_INFO = "KLUv/WCXAPUEAMIFDw/AJQf+hpjWdkvaxBfsqi/DMOAzHeRxAZ33P2RaNm8a4g24dFz5IiailHeJqpSvUSEqhi/CV1BljOsEISsgcCJjgx5iZCC+QS26SNaWkwE9AO/fYiUBP/y1CIAAfIMcoC6gueMNRwKtBkIB6zYom+cOhDxQosVpjIwDuQErQkMd4egOuPBxTDRwwf8GNwUz9S9QdFh0CDIRcWkT"
+APP_SENT = [
+    "1",
+    "0;7975,475,3-1-0;7975,-1075,1;7955,-1075,1;7955,-6125,1;-425,-6125,1;-425,475,1",
+    "1;2825,6075,1;2825,3625,2;2825,2775,3-1-0;2825,1325,2;-425,1325,2;-425,6925,1;2825,6925,1",
+    "2;-425,475,3-1-0;-425,1325,1;2825,1325,2;2825,2775,2;2825,3625,3-1-0;2825,6075,2;7975,6075,1;7975,475,1",
+]
+
+
+def test_parse_outlines():
+    rooms = me.parse_outlines(OUTLINE_INFO)
+    assert [r["key"] for r in rooms] == ["0", "1", "2", "3"]
+    assert rooms[0]["points"][0] == [7975, 475, "3-1-0"]
+    assert rooms[3]["points"] == [[-425, 4375, "3-1-0"], [-425, 5825, "1"], [525, 5825, "3-1-0"], [525, 4375, "3-1-0"]]
+    assert len(rooms[1]["points"]) == 11
+
+
+def test_build_outline_params_matches_app():
+    rooms = [
+        {"key": t.split(";")[0], "points": [[int(p.split(",")[0]), int(p.split(",")[1]), p.split(",")[2]] for p in t.split(";")[1:]]}
+        for t in APP_SENT[1:]
+    ]
+    assert me.build_outline_params("49855454", rooms) == {"mid": "49855454", "type": "1", "info": APP_SENT}
+    # floats that are whole numbers are fine (JSON from the browser)
+    rooms[0]["points"][0][0] = 7975.0
+    assert me.build_outline_params("49855454", rooms)["info"] == APP_SENT
+    # round trip of what the robot returns
+    back = me.parse_outlines(OUTLINE_INFO)
+    assert me.parse_outline_texts(me.build_outline_params("1", back)["info"][1:]) == back
+
+
+@pytest.mark.parametrize(
+    "rooms",
+    [
+        [],
+        [{"key": "0", "points": [[0, 0, "1"], [1, 1, "1"]]}],
+        [{"key": "0", "points": [[0, 0, "1"], [10, 0, "x"], [10, 10, "1"]]}],
+        [{"key": "0", "points": [[0, 0, "1"], [10.5, 0, "1"], [10, 10, "1"]]}],
+        [{"key": "a;b", "points": [[0, 0, "1"], [10, 0, "1"], [10, 10, "1"]]}],
+        [{"key": "0", "points": [[0, 0, "1"], [10, 0, "1"], [10, 10, "1"]]}, {"key": "0", "points": [[0, 0, "1"], [10, 0, "1"], [10, 10, "1"]]}],
+    ],
+)
+def test_build_outline_params_rejects(rooms):
+    with pytest.raises(HomeAssistantError):
+        me.build_outline_params("1", rooms)
+    with pytest.raises(HomeAssistantError):
+        me.build_outline_params("", [{"key": "0", "points": [[0, 0, "1"], [10, 0, "1"], [10, 10, "1"]]}])

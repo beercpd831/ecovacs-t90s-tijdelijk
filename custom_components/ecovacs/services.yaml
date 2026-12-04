@@ -90,3 +90,22 @@ delete_map_zone:
       required: false
       selector:
         text:
+get_map_outlines:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+set_map_outlines:
+  target:
+    entity:
+      domain: vacuum
+      integration: ecovacs
+  fields:
+    rooms:
+      required: true
+      selector:
+        object:
+    map_id:
+      required: false
+      selector:
+        text:
