@@ -4,7 +4,7 @@
 // ecovacs.set_map_zone, ecovacs.delete_map_zone, ecovacs.get_map_outlines en ecovacs.set_map_outlines.
 import '/local/tb/common.js?v=4';
 import { wallsOf, wallSegs, moveWall, snapWall, wallRange, sameShape, sameRooms } from './robotkaart-muren.js?v=11';
-import { matchRooms, splitLine, graft, similarity, applySim, invertSim } from './robotkaart-kamers.js?v=11';
+import { matchRooms, splitLine, graft, applySim, invertSim } from './robotkaart-kamers.js?v=11';
 import { circleRects, findRound, ROUND_OVER } from './robotkaart-rond.js?v=10';
 
 const TB = window.__TB;
@@ -38,7 +38,7 @@ const parseRooms = zones => zones.filter(z => z.type === 'ar' && Array.isArray(z
 const idb = () => new Promise((res, rej) => { const q = indexedDB.open('robotkaart', 1); q.onupgradeneeded = () => q.result.createObjectStore('overlay'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
 const idbDo = async (mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('overlay', mode), q = fn(tx.objectStore('overlay')); tx.oncomplete = () => { db.close(); res(q.result); }; tx.onerror = () => { db.close(); rej(tx.error); }; }); };
 const cloneRooms = rooms => rooms.map(r => ({ key: r.key, points: r.points.map(q => [q[0], q[1], q[2]]) }));
-const CAL = ['Tik op de tekening een herkenbaar punt aan, bijvoorbeeld een hoek van een muur.', 'Tik nu op de kaart waar dat punt hoort.', 'Tik op de tekening een tweede punt aan, liefst ver van het eerste.', 'Tik op de kaart waar het tweede punt hoort.'];
+const CAL = ['Tik op de tekening een hoek aan, bijvoorbeeld linksonder.', 'Tik nu op de kaart waar die hoek hoort.', 'Sleep de tekening groter of kleiner, bijvoorbeeld aan de hoek rechtsboven, tot hij past. Het eerste punt blijft liggen en de verhouding blijft gelijk.'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // ---- vormen -------------------------------------------------------------
@@ -138,7 +138,7 @@ const CSS = `
 .map .rsel{fill:rgba(11,87,208,.14);stroke:none;pointer-events:none}
 .map .cut{stroke:#0B57D0;stroke-width:3;stroke-dasharray:8 5;vector-effect:non-scaling-stroke;pointer-events:none}
 .map .calp{fill:#0B57D0;stroke:#fff;stroke-width:1.5;vector-effect:non-scaling-stroke;pointer-events:none}
-.map.aim{cursor:crosshair}
+.map.aim{cursor:crosshair;touch-action:none}
 .map.aim .zone{pointer-events:none}
 
 .map .hitw{stroke:transparent;stroke-width:44;vector-effect:non-scaling-stroke;touch-action:none}
@@ -374,7 +374,7 @@ class RobotKaartCard extends TB.Base {
       out.push((w.id === S.wsel ? `<line class="wall selw" ${c}/>` : '') + `<line class="hitw" data-wall="${w.id}" style="cursor:${X ? 'ew' : 'ns'}-resize" ${c}/>`);
     }
     if (S.rsplit?.line) { const [a, b] = S.rsplit.line; out.push(`<line class="cut" x1="${a[0] / MM}" y1="${-a[1] / MM}" x2="${b[0] / MM}" y2="${-b[1] / MM}"/>`); }
-    if (S.cal) { const m = this.ovM(); S.cal.pts.forEach((q, i) => { const [cx, cy] = i % 2 ? q : applySim(m, q[0], q[1]); out.push(`<circle class="calp" cx="${cx}" cy="${cy}" r="${5 * upp}"/>`); }); }
+    if (S.cal && S.cal.pts.length) { const [cx, cy] = S.cal.pts[1] || applySim(this.ovM(), ...S.cal.pts[0]); out.push(`<circle class="calp" cx="${cx}" cy="${cy}" r="${5 * upp}"/>`); }
     const z = S.zones.find(q => q.key === S.sel);
     // wat de robot echt afsluit bij een ronde zone
     if (z && !z.del && this.isRound(z)) for (const r of circleRects(z.s)) out.push(`<path class="cov" d="M${r.map(q => q[0] / MM + ' ' + -q[1] / MM).join('L')}Z"/>`);
@@ -382,7 +382,7 @@ class RobotKaartCard extends TB.Base {
       out.push(`<circle class="hit" data-h="${h}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="hnd" cx="${x / MM}" cy="${-y / MM}" r="${6 * upp}"/>`);
     if (o) { const a = 14 * upp, x = o.x / MM, y = -o.y / MM;
       out.push(`<path class="org" d="M${x} ${y}h${o.dx * a * 2}M${x} ${y}v${-o.dy * a * 2}"/><circle class="orgdot" cx="${x}" cy="${y}" r="${4 * upp}"/>`); }
-    if (S.pick || (S.cal && S.cal.pts.length % 2 === 1)) for (const [x, y] of this.cornerList())
+    if (S.pick || (S.cal && S.cal.pts.length === 1)) for (const [x, y] of this.cornerList())
       out.push(`<circle class="cornerhit" data-corner="${x},${y}" cx="${x / MM}" cy="${-y / MM}" r="${22 * upp}"/><circle class="corner" cx="${x / MM}" cy="${-y / MM}" r="${5 * upp}"/>`);
     return out.join('');
   }
@@ -496,7 +496,7 @@ ${nb.length ? `<div class="btns">${nb.map(q => `<button class="on" data-a="rmerg
       await idbDo('readwrite', st => st.put({ blob: file, w, h, name: file.name }, this.ovKey()));
       if (S.ov?.url) URL.revokeObjectURL(S.ov.url);
       S.ov = { url: URL.createObjectURL(file), w, h, m: null, op: 0.5, show: true }; this.ovStore(); S.cal = null;
-      S.msg = { ok: true, t: 'Tekening geladen. Lijn hem uit met twee punten.' };
+      S.msg = { ok: true, t: 'Tekening geladen. Draai hem goed en kies Uitlijnen.' };
     } catch (e) { S.msg = { ok: false, t: 'Deze afbeelding kan ik niet openen. Kies een PNG- of JPG-bestand.' }; }
     this._draw();
   }
@@ -506,11 +506,11 @@ ${nb.length ? `<div class="btns">${nb.map(q => `<button class="on" data-a="rmerg
     if (!o) return `<div class="card"><span class="lbl">Tekening</span><div class="sub">Leg een plattegrond of bouwtekening half doorzichtig over de kaart. De afbeelding blijft in deze browser en gaat niet naar Home Assistant.</div>
 <div class="btns"><button class="on" data-a="ovpick" ${busy ? 'disabled' : ''}>Afbeelding kiezen</button></div>${pick}</div>`;
     return `<div class="card"><span class="lbl">Tekening</span>
-${S.cal ? `<div class="sub">Stap ${S.cal.pts.length + 1} van 4. ${CAL[S.cal.pts.length]}</div><div class="btns"><button class="on" data-a="ovcal">Uitlijnen stoppen</button></div>` : `
+${S.cal ? `<div class="sub">Stap ${S.cal.pts.length + 1} van 3. ${CAL[S.cal.pts.length]}</div><div class="btns">${S.cal.pts.length === 2 ? '<button class="on" data-a="ovrot">Kwartslag draaien</button>' : ''}<button class="on" data-a="ovcal">${S.cal.pts.length === 2 ? 'Klaar' : 'Uitlijnen stoppen'}</button></div>` : `
 <div class="btns"><button class="on" data-a="ovshow" aria-pressed="${o.show}">Tekening tonen: ${o.show ? 'aan' : 'uit'}</button></div>
 <div class="form"><label class="fld"><span>Doorzichtigheid</span><input type="range" data-of="op" min="10" max="90" step="5" value="${Math.round(o.op * 100)}" aria-label="Doorzichtigheid van de tekening"></label></div>
-<div class="sub">${o.m ? 'De tekening is uitgelijnd.' : 'De tekening is nog niet uitgelijnd: kies twee punten die je op de tekening en op de kaart herkent, liefst ver uit elkaar.'}</div>
-<div class="btns"><button class="on" data-a="ovcal" ${busy ? 'disabled' : ''}>Uitlijnen met twee punten</button><button class="on" data-a="ovrot">Kwartslag draaien</button></div>
+<div class="sub">${o.m ? 'De tekening is geplaatst.' : 'De tekening is nog niet geplaatst. Draai hem eerst goed, leg dan één hoek vast en sleep hem op maat.'}</div>
+<div class="btns"><button class="on" data-a="ovcal" ${busy ? 'disabled' : ''}>Uitlijnen</button><button class="on" data-a="ovrot">Kwartslag draaien</button></div>
 <div class="btns"><button class="on" data-a="ovpick">Andere afbeelding</button><button class="on" data-a="ovdel">${S.rsure === 'ovdel' ? 'Zeker? Tik nogmaals' : 'Tekening weghalen'}</button></div>`}${pick}</div>`;
   }
   wallCard() {
@@ -649,13 +649,17 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
       S.origin = { x: p[0], y: p[1], dx: cx >= p[0] ? 1 : -1, dy: cy >= p[1] ? 1 : -1 }; S.pick = false; this.savePrefs(); this._draw(); return;
     }
     if (S.cal) {
-      const o = S.ov, n = S.cal.pts.length, sx = x / MM, sy = -y / MM;
-      if (n % 2 === 0) { const [px, py] = applySim(invertSim(this.ovM()), sx, sy); if (px < 0 || py < 0 || px > o.w || py > o.h) return; S.cal.pts.push([px, py]); }
-      else { const c = t.closest?.('[data-corner]'), q = c ? c.dataset.corner.split(',').map(Number) : null; S.cal.pts.push(q ? [q[0] / MM, -q[1] / MM] : [sx, sy]); }
-      if (S.cal.pts.length === 4) { const [p1, q1, p2, q2] = S.cal.pts, m = similarity(p1, p2, q1, q2), far = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.1 * Math.max(o.w, o.h);
-        if (m && far && Number.isFinite(m.a)) { o.m = m; o.show = true; this.ovStore(); S.msg = { ok: true, t: 'Tekening uitgelijnd.' }; } else S.msg = { ok: false, t: 'De twee punten liggen te dicht bij elkaar. Kies punten die ver uit elkaar liggen en lijn opnieuw uit.' };
-        S.cal = null; }
-      this._draw(); return;
+      const o = S.ov, n = S.cal.pts.length, sx = x / MM, sy = -y / MM, m = this.ovM();
+      if (n === 0) { const [px, py] = applySim(invertSim(m), sx, sy); if (px < 0 || py < 0 || px > o.w || py > o.h) return; S.cal.pts.push([px, py]); this._draw(); return; }
+      if (n === 1) {
+        // het aangetikte punt van de tekening naar deze plek op de kaart schuiven; draaiing en grootte blijven
+        const c = t.closest?.('[data-corner]'), q = c ? c.dataset.corner.split(',').map(Number) : null, a = q ? [q[0] / MM, -q[1] / MM] : [sx, sy], at = applySim(m, ...S.cal.pts[0]);
+        o.m = { a: m.a, b: m.b, tx: m.tx + a[0] - at[0], ty: m.ty + a[1] - at[1] }; o.show = true; S.cal.pts.push(a); this.ovStore(); this._draw(); return;
+      }
+      // schalen rond het eerste punt, verhouding blijft gelijk
+      const a = S.cal.pts[1], v0 = [sx - a[0], sy - a[1]]; if (Math.hypot(...v0) < 12 * (this._upp || 0.3)) return;
+      ev.preventDefault(); this._drag = { cal: true, a, v0, m0: { ...o.m }, moved: false };
+      this.shadowRoot.querySelector('svg.map').setPointerCapture(ev.pointerId); return;
     }
     if (S.rsplit && !S.wmode) { if (this.cutAt(snap(x), snap(y))) this.paint(); else { S.msg = { ok: false, t: 'Tik binnen de gekozen kamer.' }; this.paint(); } return; }
     if (S.wmode) {
@@ -678,6 +682,9 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
   }
   move(ev) {
     const D = this._drag; if (!D) { if (ev.pointerType === 'mouse') this.read(ev); return; }
+    if (D.cal) { const [px, py] = this.pt(ev), v = [px / MM - D.a[0], -py / MM - D.a[1]], k = Math.min(20, Math.max(0.05, Math.hypot(...v) / Math.hypot(...D.v0))), o = this.S.ov;
+      o.m = { a: D.m0.a * k, b: D.m0.b * k, tx: D.a[0] + k * (D.m0.tx - D.a[0]), ty: D.a[1] + k * (D.m0.ty - D.a[1]) }; D.moved = true;
+      const g = this.shadowRoot.getElementById('ovl'); if (g) g.innerHTML = this.ovSvg(); return; }
     const [x, y] = this.pt(ev), dx = snap(x - D.x0), dy = snap(y - D.y0), s0 = D.s0;
     if (!D.moved && Math.hypot(x - D.x0, y - D.y0) < 3 * (this._upp || 0.3) * MM) return;
     D.moved = true;
@@ -704,7 +711,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     }
     this.paint(true); this.syncForm(); this.syncList();
   }
-  up(ev) { if (!this._drag) return; const m = this._drag.moved; this._drag = null; try { this.shadowRoot.querySelector('svg.map').releasePointerCapture(ev.pointerId); } catch (e) { /* al losgelaten */ } if (m) { this.S.msg = null; this.paint(); } }
+  up(ev) { if (!this._drag) return; if (this._drag.cal && this._drag.moved) this.ovStore(); const m = this._drag.moved; this._drag = null; try { this.shadowRoot.querySelector('svg.map').releasePointerCapture(ev.pointerId); } catch (e) { /* al losgelaten */ } if (m) { this.S.msg = null; this.paint(); } }
   act(a) {
     const S = this.S, z = S.zones.find(q => q.key === S.sel);
     if (a !== 'restore') S.sure = false;
@@ -723,7 +730,7 @@ ${prev ? `<button class="on wide" data-a="restore" ${busy || pend ? 'disabled' :
     if (S.ov) {
       if (a === 'ovshow') { S.ov.show = !S.ov.show; this.ovStore(); this.paint(); return; }
       if (a === 'ovcal') { S.cal = S.cal ? null : { pts: [] }; S.wmode = false; S.pick = false; S.rsplit = null; S.sel = null; S.msg = null; this._draw(); return; }
-      if (a === 'ovrot') { const o = S.ov, m = this.ovM(), c = applySim(m, o.w / 2, o.h / 2), n = { a: -m.b, b: m.a }; n.tx = c[0] - (n.a * o.w / 2 - n.b * o.h / 2); n.ty = c[1] - (n.b * o.w / 2 + n.a * o.h / 2); o.m = n; this.ovStore(); this.paint(); return; }
+      if (a === 'ovrot') { const o = S.ov, m = this.ovM(), fix = S.cal?.pts.length === 2, c = fix ? S.cal.pts[1] : applySim(m, o.w / 2, o.h / 2), q = fix ? S.cal.pts[0] : [o.w / 2, o.h / 2], n = { a: -m.b, b: m.a }; n.tx = c[0] - (n.a * q[0] - n.b * q[1]); n.ty = c[1] - (n.b * q[0] + n.a * q[1]); o.m = n; this.ovStore(); this.paint(); return; }
       if (a === 'ovdel') return sure('ovdel', async () => { try { await idbDo('readwrite', st => st.delete(this.ovKey())); localStorage.removeItem('robotkaart-overlay-' + this.ovKey()); } catch (e) { /* al weg */ } URL.revokeObjectURL(S.ov.url); S.ov = null; S.cal = null; this._draw(); });
     }
     if (a === 'wsave' && S.outl0) { S.wsaved = { t: Date.now(), rooms: cloneRooms(S.outl0) }; this.savePrefs(); S.msg = { ok: true, t: 'Muren bewaard.' }; this.paint(); return; }
